@@ -1,3 +1,4 @@
+import CountUp from '../components/CountUp';
 import PageHeading from '../components/PageHeading';
 import BookingCard from '../components/BookingCard';
 import React, { useEffect, useState } from 'react';
@@ -6,25 +7,20 @@ import { apiFetch, formatShortDate, formatTime12h } from '../api';
 import { useAuth } from '../context/AuthContext';
 import TopBar from '../components/TopBar';
 import ExcelTimetableGrid from '../components/ExcelTimetableGrid';
+import CancelledList from '../components/CancelledList';
+import Select from '../components/Select';
+import { TIME_OPTIONS, endOptions, hasEnded, localDate, shiftEnd } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
 
-const TIME_OPTIONS = [
-  '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
-  '12:00', '12:30', '13:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00',
-];
+const timeOption = (t) => ({ value: t, label: formatTime12h(t) });
 
 export default function TeacherDashboardPage() {
   const { user } = useAuth();
-  const [data, setData] = useState({
-    blocks: [],
-    makeups: [],
-    courses: [],
-    allCourses: [],
-    sections: [],
-    requests: [],
-  });
-  const [loading, setLoading] = useState(true);
+  const { data: loaded, error, loading } = useLiveData(() => apiFetch('/api/schedules/teacher/me'));
+  const data = loaded || { blocks: [], makeups: [], cancelled: [], courses: [], allCourses: [], sections: [], requests: [] };
+  const makeups = data.makeups.filter((m) => !hasEnded(m));
 
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const tomorrow = localDate(1);
   const [courseCode, setCourseCode] = useState('');
   const [sectionId, setSectionId] = useState('');
   const [preferredDate, setPreferredDate] = useState(tomorrow);
@@ -35,24 +31,12 @@ export default function TeacherDashboardPage() {
   const [reqErr, setReqErr] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const loadTeacherData = () => {
-    apiFetch('/api/schedules/teacher/me')
-      .then((d) => {
-        setData(d);
-        if (!courseCode && (d.courses?.[0] || d.allCourses?.[0])) {
-          setCourseCode((d.courses?.[0] || d.allCourses?.[0]).courseCode);
-        }
-        if (!sectionId && d.sections?.[0]) {
-          setSectionId(d.sections[0].sectionId);
-        }
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  };
-
+  const courseOptions = data.courses.length ? data.courses : data.allCourses;
   useEffect(() => {
-    loadTeacherData();
-  }, []);
+    if (!loaded) return;
+    setCourseCode((current) => current || courseOptions[0]?.courseCode || '');
+    setSectionId((current) => current || data.blocks[0]?.sectionId || data.sections[0]?.sectionId || '');
+  }, [loaded]);
 
   const handleRequestCr = async (e) => {
     e.preventDefault();
@@ -73,15 +57,12 @@ export default function TeacherDashboardPage() {
       });
       setReqMsg(res.message || 'Request sent to CR!');
       setNotes('');
-      loadTeacherData();
     } catch (err) {
       setReqErr(err.message || 'Failed to send request');
     } finally {
       setSubmitting(false);
     }
   };
-
-  const courseOptions = data.courses?.length ? data.courses : data.allCourses || [];
 
   return (
     <div className="mcss-shell">
@@ -96,25 +77,27 @@ export default function TeacherDashboardPage() {
 
       {loading ? (
         <div className="mcss-card text-secondary">Loading your teaching schedule...</div>
+      ) : error && !loaded ? (
+        <div className="mcss-card text-danger">{error.message}</div>
       ) : (
         <>
           <div className="row g-3 mb-4 metric-row">
             <div className="col-md-4">
               <div className="mcss-card mb-0">
                 <div className="small text-secondary">Weekly Sessions</div>
-                <div className="fw-bold fs-3">{data.blocks.length}</div>
+                <div className="fw-bold fs-3"><CountUp value={data.blocks.length} /></div>
               </div>
             </div>
             <div className="col-md-4">
               <div className="mcss-card mb-0">
                 <div className="small text-secondary">Courses Assigned</div>
-                <div className="fw-bold fs-3">{data.courses.length}</div>
+                <div className="fw-bold fs-3"><CountUp value={data.courses.length} /></div>
               </div>
             </div>
             <div className="col-md-4">
               <div className="mcss-card mb-0">
                 <div className="small text-secondary">Upcoming Makeups</div>
-                <div className="fw-bold fs-3" style={{ color: 'var(--mcss-green)' }}>{data.makeups.length}</div>
+                <div className="fw-bold fs-3" style={{ color: 'var(--mcss-green)' }}><CountUp value={makeups.length} /></div>
               </div>
             </div>
           </div>
@@ -137,33 +120,13 @@ export default function TeacherDashboardPage() {
                   <div className="row g-2 mb-2">
                     <div className="col-sm-6">
                       <label className="form-label small fw-semibold mb-1">Course</label>
-                      <select
-                        className="mcss-input"
-                        value={courseCode}
-                        onChange={(e) => setCourseCode(e.target.value)}
-                        required
-                      >
-                        {courseOptions.map((c) => (
-                          <option key={c.courseCode} value={c.courseCode}>
-                            {c.courseCode} — {c.title}
-                          </option>
-                        ))}
-                      </select>
+                      <Select label="Course" placeholder="Choose a course" value={courseCode} onChange={setCourseCode}
+              options={courseOptions.map((c) => ({ value: c.courseCode, label: c.title, hint: c.courseCode }))} />
                     </div>
                     <div className="col-sm-6">
                       <label className="form-label small fw-semibold mb-1">Section</label>
-                      <select
-                        className="mcss-input"
-                        value={sectionId}
-                        onChange={(e) => setSectionId(e.target.value)}
-                        required
-                      >
-                        {(data.sections || []).map((s) => (
-                          <option key={s.sectionId} value={s.sectionId}>
-                            {s.sectionId} — {s.name}
-                          </option>
-                        ))}
-                      </select>
+                      <Select label="Section" placeholder="Choose a section" value={sectionId} onChange={setSectionId}
+                        options={data.sections.map((x) => ({ value: x.sectionId, label: x.sectionId, hint: x.program }))} />
                     </div>
                   </div>
 
@@ -172,6 +135,7 @@ export default function TeacherDashboardPage() {
                       <label className="form-label small fw-semibold mb-1">Preferred Date</label>
                       <input
                         type="date"
+                        min={localDate()}
                         className="mcss-input mono"
                         value={preferredDate}
                         onChange={(e) => setPreferredDate(e.target.value)}
@@ -180,27 +144,14 @@ export default function TeacherDashboardPage() {
                     </div>
                     <div className="col-sm-4">
                       <label className="form-label small fw-semibold mb-1">Start</label>
-                      <select
-                        className="mcss-input mono"
-                        value={startTime}
-                        onChange={(e) => setStartTime(e.target.value)}
-                      >
-                        {TIME_OPTIONS.slice(0, -1).map((t) => (
-                          <option key={t} value={t}>{formatTime12h(t)}</option>
-                        ))}
-                      </select>
+                      <Select label="Start time" searchable={false} value={startTime}
+                onChange={(t) => { setStartTime(t); setEndTime(shiftEnd(startTime, endTime, t)); }}
+                options={TIME_OPTIONS.slice(0, -1).map(timeOption)} />
                     </div>
                     <div className="col-sm-4">
                       <label className="form-label small fw-semibold mb-1">End</label>
-                      <select
-                        className="mcss-input mono"
-                        value={endTime}
-                        onChange={(e) => setEndTime(e.target.value)}
-                      >
-                        {TIME_OPTIONS.slice(1).map((t) => (
-                          <option key={t} value={t}>{formatTime12h(t)}</option>
-                        ))}
-                      </select>
+                      <Select label="End time" searchable={false} value={endTime} onChange={setEndTime}
+                options={endOptions(startTime).map(timeOption)} />
                     </div>
                   </div>
 
@@ -243,8 +194,8 @@ export default function TeacherDashboardPage() {
                             {formatShortDate(r.preferredDate)} · {formatTime12h(r.startTime)} – {formatTime12h(r.endTime)}
                           </div>
                         </div>
-                        <span className={`mcss-pill ${r.status === 'Booked' ? 'mcss-pill-green' : 'mcss-pill-amber'}`}>
-                          {r.status === 'Booked' ? `Booked (#${r.bookingId})` : 'Pending CR'}
+                        <span className={`mcss-pill mcss-pill-${{ Booked: 'green', Cancelled: 'red' }[r.status] || 'amber'}`}>
+                          {{ Booked: `Booked (#${r.bookingId})`, Cancelled: 'Cancelled' }[r.status] || 'Waiting for CR'}
                         </span>
                       </BookingCard>
                     ))}
@@ -262,8 +213,9 @@ export default function TeacherDashboardPage() {
               No direct classes matched your name yet.
             </div>
           ) : (
-            <ExcelTimetableGrid blocks={data.blocks} makeups={data.makeups} showSection />
+            <ExcelTimetableGrid blocks={data.blocks} makeups={makeups} showSection />
           )}
+          <CancelledList bookings={data.cancelled} showSection />
         </>
       )}
     </div>

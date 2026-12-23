@@ -3,6 +3,7 @@ const MakeupBooking = require('../models/MakeupBooking');
 const Course = require('../models/Course');
 const Section = require('../models/Section');
 const cache = require('../utils/cache');
+const { CANCELLED_STATUSES, enrichBookings } = require('./bookingView');
 const { BOOKING_STATUS, WEEKDAYS } = require('../config/constants');
 const { getTodayDateString } = require('../utils/time');
 
@@ -15,20 +16,17 @@ function groupTimetableBlocks(entries) {
   });
 
   const blocks = [];
+  // Entries from several rooms and sections can interleave, so track the open
+  // block for each class instead of only looking at the previous entry.
+  const openBlocks = new Map();
   for (const e of sorted) {
-    const prev = blocks[blocks.length - 1];
-    if (
-      prev &&
-      prev.dayOfWeek === e.dayOfWeek &&
-      prev.roomId === e.roomId &&
-      prev.courseCode === e.courseCode &&
-      prev.sectionId === e.sectionId &&
-      prev.endTime === e.startTime
-    ) {
-      prev.endTime = e.endTime;
-      prev.slotIds.push(e.slotId);
+    const key = [e.dayOfWeek, e.roomId, e.courseCode, e.sectionId].join('|');
+    const open = openBlocks.get(key);
+    if (open && open.endTime === e.startTime) {
+      open.endTime = e.endTime;
+      open.slotIds.push(e.slotId);
     } else {
-      blocks.push({
+      const block = {
         dayOfWeek: e.dayOfWeek,
         startTime: e.startTime,
         endTime: e.endTime,
@@ -37,7 +35,9 @@ function groupTimetableBlocks(entries) {
         sectionId: e.sectionId,
         instructor: e.instructor,
         slotIds: [e.slotId],
-      });
+      };
+      blocks.push(block);
+      openBlocks.set(key, block);
     }
   }
   return blocks;
@@ -91,34 +91,34 @@ async function viewTimetable(sectionId) {
 
 async function checkMakeup(sectionId, { upcomingOnly = false } = {}) {
   if (!sectionId) {
-    return { makeups: [], message: 'No makeup classes scheduled.' };
+    return { makeups: [], cancelled: [], message: 'No makeup classes scheduled.' };
   }
 
+  const today = getTodayDateString();
   const query = {
     sectionId,
     status: BOOKING_STATUS.CONFIRMED,
   };
   if (upcomingOnly) {
-    query.date = { $gte: getTodayDateString() };
+    query.date = { $gte: today };
   }
 
-  const [bookings, courses] = await Promise.all([
+  const [bookings, cancelledBookings] = await Promise.all([
     MakeupBooking.find(query).sort({ date: 1, startTime: 1 }).lean(),
-    Course.find({}).lean(),
+    MakeupBooking.find({ sectionId, status: { $in: CANCELLED_STATUSES }, date: { $gte: today } })
+      .sort({ date: 1, startTime: 1 })
+      .lean(),
+  ]);
+  const [makeups, cancelled] = await Promise.all([
+    enrichBookings(bookings),
+    enrichBookings(cancelledBookings),
   ]);
 
-  if (!bookings || bookings.length === 0) {
-    return { makeups: [], message: 'No makeup classes scheduled.' };
-  }
-
-  const courseMap = Object.fromEntries(courses.map((c) => [c.courseCode, c]));
-  const makeups = bookings.map((b) => ({
-    ...b,
-    courseTitle: courseMap[b.courseCode]?.title || b.courseCode,
-    instructorName: courseMap[b.courseCode]?.instructorName || '',
-  }));
-
-  return { makeups, message: null };
+  return {
+    makeups,
+    cancelled,
+    message: makeups.length === 0 ? 'No makeup classes scheduled.' : null,
+  };
 }
 
 module.exports = { viewTimetable, checkMakeup, groupTimetableBlocks };

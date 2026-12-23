@@ -129,7 +129,7 @@ export default function TearTicket({
     [width, height, stubSize, radius, holes, holeSize, notch, roughness, vertical]
   );
   const cfg = useRef({});
-  cfg.current = { geo, tearAngle, stretch, resistance, height, notch, reduce, onTear, controlled };
+  cfg.current = { geo, tearAngle, stretch, resistance, height, notch, reduce, onTear, controlled, used };
   const sim = useRef({
     raf: 0,
     last: 0,
@@ -379,7 +379,8 @@ export default function TearTicket({
     s.snapped = [];
     s.snapAt = [];
     s.span = [];
-    if (stubRef.current) stubRef.current.style.visibility = '';
+    // A ticket that is already torn must stay torn when the layout resets on reopening.
+    if (stubRef.current) stubRef.current.style.visibility = cfg.current.used ? 'hidden' : '';
     paint(performance.now());
   };
 

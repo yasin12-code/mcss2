@@ -10,12 +10,15 @@ function signToken(payload, expiresIn = process.env.JWT_EXPIRES_IN || '8h') {
 }
 
 function extractToken(req) {
-  if (req.cookies && req.cookies.mcss_token) {
-    return req.cookies.mcss_token;
-  }
+  // The bearer token belongs to one browser tab, while the cookie is shared by
+  // all of them. Prefer it so a CR tab keeps its role after an Admin signs in.
   const authHeader = req.headers.authorization;
   if (authHeader && authHeader.startsWith('Bearer ')) {
-    return authHeader.slice(7).trim();
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  if (req.cookies && req.cookies.mcss_token) {
+    return req.cookies.mcss_token;
   }
   return null;
 }

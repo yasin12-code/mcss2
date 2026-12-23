@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api';
 import TopBar from '../components/TopBar';
+import Select from '../components/Select';
 
 export default function AdminAuditPage() {
   const [logs, setLogs] = useState([]);
@@ -49,16 +50,17 @@ export default function AdminAuditPage() {
           </div>
         </div>
         <div className="d-flex gap-2">
-          <select
-            className="mcss-input"
+          <Select
+            label="Record type"
             value={entityType}
-            onChange={(e) => setEntityType(e.target.value)}
-          >
-            <option value="">All Entities</option>
-            <option value="User">User</option>
-            <option value="TimetableEntry">TimetableEntry</option>
-            <option value="MakeupBooking">MakeupBooking</option>
-          </select>
+            onChange={setEntityType}
+            options={[
+              { value: '', label: 'All records' },
+              { value: 'User', label: 'Users' },
+              { value: 'TimetableEntry', label: 'Timetable' },
+              { value: 'MakeupBooking', label: 'Makeup bookings' },
+            ]}
+          />
           <button type="button" className="mcss-btn-primary w-auto px-4" onClick={loadLogs}>
             Filter
           </button>

@@ -11,7 +11,8 @@ async function deliverToRecipients({ recipients, bookingId, type, title, message
   let notifiedCount = 0;
   let failedCount = 0;
 
-  for (const r of recipients) {
+  // In parallel: one slow mailbox should not hold up a whole class.
+  await Promise.all(recipients.map(async (r) => {
     try {
       await Notification.create({
         userId: r.userId,
@@ -64,7 +65,7 @@ async function deliverToRecipients({ recipients, bookingId, type, title, message
         message: `*MCSS Alert — ${title}*\n${message}`,
       });
     }
-  }
+  }));
 
   return { notifiedCount, failedCount, totalRecipients: recipients.length };
 }
@@ -117,9 +118,9 @@ async function notifyBookingRevoked(booking, reason) {
     .lean();
 
   const timeLabel = `${formatTime12h(booking.startTime)} - ${formatTime12h(booking.endTime)}`;
-  const title = `Makeup class ${booking.status.toLowerCase()}`;
-  const message = `${booking.courseCode} on ${booking.date} (${timeLabel}, Room ${booking.roomId}) was ${booking.status.toLowerCase()}. Reason: ${reason || 'N/A'}`;
-  const subject = `[MCSS] Makeup Class ${booking.status}: ${booking.courseCode} (${booking.sectionId})`;
+  const title = 'Makeup class cancelled';
+  const message = `${booking.courseCode} on ${booking.date} (${timeLabel}, Room ${booking.roomId}) was cancelled. Reason: ${reason || 'N/A'}`;
+  const subject = `[MCSS] Makeup Class Cancelled: ${booking.courseCode} (${booking.sectionId})`;
 
   return deliverToRecipients({
     recipients: students,

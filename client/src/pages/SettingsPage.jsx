@@ -5,6 +5,8 @@ import { useAuth } from '../context/AuthContext';
 import { useSettings } from '../context/SettingsContext';
 import { Accessibility, KeyRound, LogOut, UserRound } from 'lucide-react';
 import TopBar from '../components/TopBar';
+import PasswordInput from '../components/PasswordInput';
+import Select from '../components/Select';
 
 export default function SettingsPage() {
   const { user, setUser, logout } = useAuth();
@@ -93,11 +95,10 @@ export default function SettingsPage() {
           <label>Username
             <input className="mcss-input" value={username} onChange={e => setUsername(e.target.value)} required />
           </label>
-          {hasTimetable && <label>Default timetable view
-            <select className="mcss-input" value={defaultScheduleView} onChange={e => setDefaultScheduleView(e.target.value)}>
-              <option value="grid">Week</option><option value="day">Day</option>
-            </select>
-          </label>}
+          {hasTimetable && <div className="field">Default timetable view
+            <Select label="Default timetable view" value={defaultScheduleView} onChange={setDefaultScheduleView}
+              options={[{ value: 'grid', label: 'Week' }, { value: 'day', label: 'Day' }]} />
+          </div>}
           {student && <>
             <label className="setting-row">WhatsApp alerts for makeup classes
               <input type="checkbox" checked={whatsappNotifications} onChange={e => setWhatsappNotifications(e.target.checked)} />
@@ -113,11 +114,10 @@ export default function SettingsPage() {
         <div className="settings-side">
           <section className="mcss-card settings-panel">
             <h2><Accessibility /> Accessibility</h2>
-            <label className="setting-row">Text size
-              <select value={settings.textSize} onChange={e => updateSetting('textSize', e.target.value)}>
-                <option value="small">Small</option><option value="default">Default</option><option value="large">Large</option>
-              </select>
-            </label>
+            <div className="setting-row field">Text size
+              <Select className="setting-select" label="Text size" value={settings.textSize} onChange={v => updateSetting('textSize', v)}
+                options={[{ value: 'small', label: 'Small' }, { value: 'default', label: 'Default' }, { value: 'large', label: 'Large' }]} />
+            </div>
             {['highContrast', 'reduceMotion'].map(key => (
               <label key={key} className="setting-row">{key === 'highContrast' ? 'High contrast' : 'Reduce motion'}
                 <input type="checkbox" checked={settings[key]} onChange={e => updateSetting(key, e.target.checked)} />
@@ -127,9 +127,9 @@ export default function SettingsPage() {
           <details className="mcss-card settings-panel">
             <summary><KeyRound size={20} /> Change password</summary>
             <form onSubmit={handleChangePassword} className="settings-panel">
-              <label>Current password<input type="password" autoComplete="current-password" className="mcss-input" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></label>
-              <label>New password<input type="password" autoComplete="new-password" className="mcss-input" value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></label>
-              <label>Confirm password<input type="password" autoComplete="new-password" className="mcss-input" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required /></label>
+              <div className="field">Current password<PasswordInput label="Current password" autoComplete="current-password" value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} required /></div>
+              <div className="field">New password<PasswordInput label="New password" autoComplete="new-password" value={newPassword} onChange={e => setNewPassword(e.target.value)} required /></div>
+              <div className="field">Confirm password<PasswordInput label="Confirm password" autoComplete="new-password" value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} required /></div>
               {passMsg && <div role="status" className="text-success">{passMsg}</div>}
               {passErr && <div role="alert" className="text-danger">{passErr}</div>}
               <button className="mcss-btn-soft">Update password</button>

@@ -14,7 +14,7 @@ const teacherMakeupRequestSchema = new mongoose.Schema(
     notes: { type: String, trim: true, default: '' },
     status: {
       type: String,
-      enum: ['Pending', 'Booked', 'Dismissed'],
+      enum: ['Pending', 'Booked', 'Cancelled', 'Dismissed'],
       default: 'Pending',
       index: true,
     },

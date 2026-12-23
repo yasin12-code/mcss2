@@ -36,6 +36,7 @@ async function getDashboardMeta(req, res) {
       courses,
       timetableBlocks: timetable.blocks || [],
       upcomingMakeups: makeupsData.makeups || [],
+      cancelledMakeups: makeupsData.cancelled || [],
     });
   } catch (err) {
     return res.status(503).json({ error: 'Unable to load dashboard data. Try again later.' });

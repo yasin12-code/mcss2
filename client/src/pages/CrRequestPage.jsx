@@ -3,11 +3,25 @@ import { useNavigate } from 'react-router-dom';
 import { apiFetch, formatShortDate, formatTime12h } from '../api';
 import { useAuth } from '../context/AuthContext';
 import TopBar from '../components/TopBar';
+import Select from '../components/Select';
+import { TIME_OPTIONS, endOptions, localDate, shiftEnd } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
 
-const TIME_OPTIONS = [
-  '08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
-  '12:00', '12:30', '13:00', '13:30', '14:00', '14:30', '15:00', '15:30', '16:00',
-];
+const timeOption = (t) => ({ value: t, label: formatTime12h(t) });
+
+function Seats({ room, attending }) {
+  return (
+    <>
+      <div className="seat-meter" aria-hidden="true">
+        <i style={{ width: `${Math.min(100, (attending / room.capacity) * 100)}%` }} />
+      </div>
+      <div className="d-flex justify-content-between small">
+        <span>{attending} of {room.capacity} seats needed</span>
+        <strong>{room.capacity - attending} seats left over</strong>
+      </div>
+    </>
+  );
+}
 
 export default function CrRequestPage() {
   const { user } = useAuth();
@@ -16,16 +30,16 @@ export default function CrRequestPage() {
   const [section, setSection] = useState(null);
   const [step, setStep] = useState(1);
 
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+  const tomorrow = localDate(1);
   const [courseCode, setCourseCode] = useState('');
   const [date, setDate] = useState(tomorrow);
   const [startTime, setStartTime] = useState('11:30');
   const [endTime, setEndTime] = useState('13:00');
-  const [expectedAttendance, setExpectedAttendance] = useState(42);
+  const [expectedAttendance, setExpectedAttendance] = useState('');
   const [notes, setNotes] = useState('');
 
   const [teacherRequestId, setTeacherRequestId] = useState(null);
-  const [lookupResult, setLookupResult] = useState(null);
+  const [firstResult, setFirstResult] = useState(null);
   const [error, setError] = useState('');
   const [allowDraft, setAllowDraft] = useState(false);
   const [draftSaved, setDraftSaved] = useState('');
@@ -42,22 +56,43 @@ export default function CrRequestPage() {
 
     apiFetch('/api/cr/bookings')
       .then((d) => {
-        setCourses(d.courses || []);
+        // The section's own courses come first, so the default is one it takes.
+        const own = new Set(d.section?.courses || []);
+        const list = [...(d.courses || [])].sort((a, b) => own.has(b.courseCode) - own.has(a.courseCode));
+        setCourses(list);
         setSection(d.section || null);
         if (prefill) {
-          setCourseCode(prefill.courseCode || d.courses?.[0]?.courseCode || '');
+          setCourseCode(prefill.courseCode || list[0]?.courseCode || '');
           setDate(prefill.preferredDate || tomorrow);
           setStartTime(prefill.startTime || '11:30');
           setEndTime(prefill.endTime || '13:00');
           setNotes(prefill.notes || `Requested by ${prefill.teacherName}`);
           setTeacherRequestId(prefill.requestId || null);
-        } else if (d.courses?.length) {
-          setCourseCode(d.courses[0].courseCode);
+        } else if (list.length) {
+          setCourseCode(list[0].courseCode);
         }
         if (d.section?.studentCount) setExpectedAttendance(d.section.studentCount);
       })
       .catch(() => {});
   }, []);
+
+  const fetchRooms = () =>
+    apiFetch('/api/cr/requests', {
+      method: 'POST',
+      body: JSON.stringify({
+        courseCode,
+        sectionId: user?.sectionId,
+        date,
+        startTime,
+        endTime,
+        expectedAttendance,
+        notes,
+      }),
+    });
+
+  // Keep rooms and seats current while the CR is choosing.
+  const { data: liveResult } = useLiveData(async () => (step === 2 ? fetchRooms() : null), [step]);
+  const lookupResult = liveResult || firstResult;
 
   const handleLookup = async (e) => {
     e.preventDefault();
@@ -66,21 +101,7 @@ export default function CrRequestPage() {
     setDraftSaved('');
     setLoading(true);
     try {
-      const idemKey = `req-${user?.userId}-${courseCode}-${date}-${startTime}-${endTime}`;
-      const data = await apiFetch('/api/cr/requests', {
-        method: 'POST',
-        headers: { 'Idempotency-Key': idemKey },
-        body: JSON.stringify({
-          courseCode,
-          sectionId: user?.sectionId,
-          date,
-          startTime,
-          endTime,
-          expectedAttendance: Number(expectedAttendance) || 30,
-          notes,
-        }),
-      });
-      setLookupResult(data);
+      setFirstResult(await fetchRooms());
       setStep(2);
     } catch (err) {
       setError(err.message || 'Lookup failed');
@@ -116,7 +137,7 @@ export default function CrRequestPage() {
       courseTitle: lookupResult.courseTitle,
       sectionId: lookupResult.sectionId,
       sectionName: section?.name || lookupResult.sectionId,
-      studentCount: section?.studentCount || expectedAttendance,
+      studentCount: section?.studentCount || lookupResult.expectedAttendance,
       date: overrideDate || lookupResult.date,
       startTime: overrideStart || lookupResult.startTime,
       endTime: overrideEnd || lookupResult.endTime,
@@ -143,7 +164,7 @@ export default function CrRequestPage() {
           <div>
             <div className="mono fw-semibold" style={{ color: 'var(--mcss-navy)', fontSize: '0.86rem' }}>
               {lookupResult.courseCode} · {(lookupResult.sectionId || '').replace('-', ' ')} ·{' '}
-              {lookupResult.expectedAttendance} seats
+              {lookupResult.expectedAttendance} attending
             </div>
             <div className="text-secondary mt-1" style={{ fontSize: '0.88rem' }}>
               {formatShortDate(lookupResult.date)} · {formatTime12h(lookupResult.startTime)} –{' '}
@@ -162,16 +183,16 @@ export default function CrRequestPage() {
 
         <div className="d-flex justify-content-between align-items-center mb-2">
           <div className="fw-bold" style={{ fontSize: '1.15rem' }}>
-            {lookupResult.availableRooms.length} Matching Rooms
+            {lookupResult.availableRooms.length} {lookupResult.availableRooms.length === 1 ? 'room' : 'rooms'} available
           </div>
-          <div className="text-secondary small">By capacity</div>
+          <div className="text-secondary small">Smallest first</div>
         </div>
 
         {lookupResult.availableRooms.length === 0 ? (
           <div className="mcss-card">
             <div className="fw-bold text-danger mb-1">No Available Rooms</div>
             <div className="text-secondary small">
-              All rooms matching {lookupResult.expectedAttendance} seats are occupied for this slot.
+              No free room has {lookupResult.expectedAttendance} or more seats at this time.
             </div>
           </div>
         ) : (
@@ -184,12 +205,10 @@ export default function CrRequestPage() {
                 <span className="mcss-pill mcss-pill-green">Available</span>
               </div>
               <div className="text-secondary mb-2" style={{ fontSize: '0.88rem' }}>
-                {room.capacity} seats · {(room.features || []).join(' & ') || 'Standard'}
+                {(room.features || []).join(', ') || 'Standard room'}
               </div>
-              <div className="d-flex justify-content-between align-items-center mt-2">
-                <span className="mono fw-semibold" style={{ fontSize: '0.84rem' }}>
-                  {room.spareSeats} spare seats
-                </span>
+              <Seats room={room} attending={lookupResult.expectedAttendance} />
+              <div className="d-flex justify-content-end mt-2">
                 <button
                   type="button"
                   className="mcss-btn-primary w-auto px-4 py-2"
@@ -213,8 +232,9 @@ export default function CrRequestPage() {
                   <span className="mcss-pill mcss-pill-amber">Alt Time</span>
                 </div>
                 <div className="text-secondary small mb-2">
-                  {sug.room.capacity} seats · {(sug.room.features || []).join(' & ')}
+                  {(sug.room.features || []).join(', ') || 'Standard room'}
                 </div>
+                <Seats room={sug.room} attending={lookupResult.expectedAttendance} />
                 <div className="d-flex justify-content-between align-items-center">
                   <span className="mono small text-secondary">
                     {formatShortDate(sug.date)} · {formatTime12h(sug.startTime)} – {formatTime12h(sug.endTime)}
@@ -248,9 +268,7 @@ export default function CrRequestPage() {
       <div className="mcss-card d-flex align-items-center gap-3 py-3">
         <i className="bi bi-info-circle fs-5" style={{ color: 'var(--mcss-navy)' }} />
         <div className="text-secondary" style={{ fontSize: '0.88rem' }}>
-          Future dates only
-          <br />
-          8:30 AM – 4:00 PM
+          Choose today or a later date, between 8:30 AM and 4:00 PM.
         </div>
       </div>
 
@@ -274,18 +292,8 @@ export default function CrRequestPage() {
 
           <div className="mb-3">
             <label className="form-label fw-semibold">Course</label>
-            <select
-              className="mcss-input"
-              value={courseCode}
-              onChange={(e) => setCourseCode(e.target.value)}
-            >
-              <option value="">-- Select Course --</option>
-              {courses.map((c) => (
-                <option key={c.courseCode} value={c.courseCode}>
-                  {c.courseCode} — {c.title}
-                </option>
-              ))}
-            </select>
+            <Select label="Course" placeholder="Choose a course" value={courseCode} onChange={setCourseCode}
+              options={courses.map((c) => ({ value: c.courseCode, label: c.title, hint: c.courseCode }))} />
           </div>
 
           <div className="mb-3">
@@ -305,6 +313,7 @@ export default function CrRequestPage() {
             <label className="form-label fw-semibold">Preferred Date</label>
             <input
               type="date"
+              min={localDate()}
               className="mcss-input mono"
               value={date}
               onChange={(e) => setDate(e.target.value)}
@@ -314,31 +323,14 @@ export default function CrRequestPage() {
           <div className="row g-2 mb-3">
             <div className="col-6">
               <label className="form-label fw-semibold">Start Time</label>
-              <select
-                className="mcss-input mono"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-              >
-                {TIME_OPTIONS.slice(0, -1).map((t) => (
-                  <option key={t} value={t}>
-                    {formatTime12h(t)}
-                  </option>
-                ))}
-              </select>
+              <Select label="Start time" searchable={false} value={startTime}
+                onChange={(t) => { setStartTime(t); setEndTime(shiftEnd(startTime, endTime, t)); }}
+                options={TIME_OPTIONS.slice(0, -1).map(timeOption)} />
             </div>
             <div className="col-6">
               <label className="form-label fw-semibold">End Time</label>
-              <select
-                className="mcss-input mono"
-                value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-              >
-                {TIME_OPTIONS.slice(1).map((t) => (
-                  <option key={t} value={t}>
-                    {formatTime12h(t)}
-                  </option>
-                ))}
-              </select>
+              <Select label="End time" searchable={false} value={endTime} onChange={setEndTime}
+                options={endOptions(startTime).map(timeOption)} />
             </div>
           </div>
 
@@ -348,11 +340,13 @@ export default function CrRequestPage() {
               type="number"
               className="mcss-input mono"
               min="1"
+              step="1"
+              placeholder={section?.studentCount ? `Whole section (${section.studentCount})` : 'Whole section'}
               value={expectedAttendance}
               onChange={(e) => setExpectedAttendance(e.target.value)}
             />
             <div className="text-secondary mt-1" style={{ fontSize: '0.8rem' }}>
-              Filters rooms by seating capacity
+              Only rooms with enough seats are shown
             </div>
           </div>
 

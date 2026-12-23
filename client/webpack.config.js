@@ -32,7 +32,13 @@ module.exports = {
       },
       {
         test: /\.(woff2?|jpg|svg)$/,
+        exclude: /book-\w+\.svg$/,
         type: 'asset/resource',
+      },
+      {
+        // Inlined so the first click never waits for a cursor image.
+        test: /book-\w+\.svg$/,
+        type: 'asset/inline',
       },
       {
         test: /hero\.css$/,

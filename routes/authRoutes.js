@@ -16,6 +16,9 @@ router.get('/me', authenticate, authController.me);
 router.patch('/profile', authenticate, authController.updateProfile);
 router.patch('/password', authenticate, authController.updatePassword);
 router.post('/mfa/setup', authenticate, requireRole(ROLES.ADMIN), authController.mfaSetup);
-router.post('/mfa/verify', loginLimiter, authController.mfaVerify);
+// Sign-in sends a temporary token; first-time enrolment uses the Admin's session.
+const requireMfaSession = (req, res, next) =>
+  req.body?.tempToken ? next() : authenticate(req, res, () => requireRole(ROLES.ADMIN)(req, res, next));
+router.post('/mfa/verify', loginLimiter, requireMfaSession, authController.mfaVerify);
 
 module.exports = router;

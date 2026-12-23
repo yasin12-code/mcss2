@@ -13,33 +13,49 @@ const RoomReservation = require('../models/RoomReservation');
 const AuditLog = require('../models/AuditLog');
 const cache = require('../utils/cache');
 const { writeAuditLog } = require('../utils/audit');
-const { validateTimeRange, getDayOfWeekFromDate, getTodayDateString, addDaysToDate } = require('../utils/time');
+const { validateTimeRange, timeToMinutes, getDayOfWeekFromDate, getTodayDateString, addDaysToDate } = require('../utils/time');
 const { BOOKING_STATUS, BCRYPT_ROUNDS, DAYS_OF_WEEK, ROLES } = require('../config/constants');
 const { resolveTargetSlots } = require('./crService');
 const studentService = require('./studentService');
 const notificationService = require('./notificationService');
+const SlotCatalog = require('../models/SlotCatalog');
+const { CANCELLED_STATUSES, enrichBookings, cancelLinkedTeacherRequest } = require('./bookingView');
 
 async function getAdminOverview() {
+  const now = new Date();
   const today = getTodayDateString();
   const weekEnd = addDaysToDate(today, 7);
-  const [totalWeek, confirmedWeek, totalRooms, bookedTodayRooms, failedCount] = await Promise.all([
-    MakeupBooking.countDocuments({ date: { $gte: today, $lte: weekEnd } }),
-    MakeupBooking.countDocuments({ date: { $gte: today, $lte: weekEnd }, status: BOOKING_STATUS.CONFIRMED }),
-    Room.countDocuments({ active: true }),
-    RoomReservation.distinct('roomId', { date: today }),
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const week = { date: { $gte: today, $lte: weekEnd } };
+  const [totalWeek, confirmedWeek, cancelledWeek, rooms, slots, classes, reservations, failedCount] = await Promise.all([
+    MakeupBooking.countDocuments(week),
+    MakeupBooking.countDocuments({ ...week, status: BOOKING_STATUS.CONFIRMED }),
+    MakeupBooking.countDocuments({ ...week, status: { $in: CANCELLED_STATUSES } }),
+    Room.find({ active: true }).select('roomId').lean(),
+    SlotCatalog.find({}).lean(),
+    TimetableEntry.find({ dayOfWeek: getDayOfWeekFromDate(today) }).select('roomId slotId').lean(),
+    RoomReservation.find({ date: today }).select('roomId slotId').lean(),
     require('../models/FailedNotification').countDocuments({ status: 'pending' }),
   ]);
+
+  // Regular classes and makeup reservations both occupy a room.
+  const busy = new Set([...classes, ...reservations].map((e) => `${e.roomId}:${e.slotId}`));
+  const remaining = slots.filter((s) => timeToMinutes(s.endTime) > nowMins);
+  const current = remaining.find((s) => timeToMinutes(s.startTime) <= nowMins);
+  const isFree = (room, slot) => !busy.has(`${room.roomId}:${slot.slotId}`);
 
   return {
     makeupsThisWeek: totalWeek,
     confirmedThisWeek: confirmedWeek,
-    availableRoomsToday: Math.max(0, totalRooms - bookedTodayRooms.length),
-    totalRooms,
+    cancelledThisWeek: cancelledWeek,
+    availableRoomsToday: rooms.filter((r) => remaining.some((s) => isFree(r, s))).length,
+    availableRoomsNow: current ? rooms.filter((r) => isFree(r, current)).length : null,
+    totalRooms: rooms.length,
     failedNotificationsCount: failedCount,
   };
 }
 
-async function monitorRequests(filters = {}) {
+async function monitorRequests(filters = {}, { maxLimit = 100 } = {}) {
   const {
     date,
     startDate,
@@ -64,29 +80,34 @@ async function monitorRequests(filters = {}) {
   if (courseCode) query.courseCode = String(courseCode).toUpperCase();
   if (sectionId) query.sectionId = sectionId;
   if (crId) query.crId = crId;
-  if (status && status !== 'All') query.status = status;
+  const scope = { ...query };
+  if (status === BOOKING_STATUS.CANCELLED) {
+    // CR cancellations and Admin revocations are both cancelled classes.
+    query.status = { $in: CANCELLED_STATUSES };
+  } else if (status && status !== 'All') {
+    query.status = status;
+  }
 
   const pageNum = Math.max(1, Number(page) || 1);
-  const limitNum = Math.min(100, Math.max(1, Number(limit) || 20));
+  const limitNum = Math.min(maxLimit, Math.max(1, Number(limit) || 20));
   const sortObj = { [sortBy]: sortOrder === 'asc' ? 1 : -1, startTime: 1 };
 
-  const [bookings, total, confirmedCount, cancelledCount] = await Promise.all([
+  const [bookings, total, allCount, confirmedCount, cancelledCount] = await Promise.all([
     MakeupBooking.find(query)
       .sort(sortObj)
       .skip((pageNum - 1) * limitNum)
       .limit(limitNum)
       .lean(),
     MakeupBooking.countDocuments(query),
-    MakeupBooking.countDocuments({ ...query, status: BOOKING_STATUS.CONFIRMED }),
-    MakeupBooking.countDocuments({
-      ...query,
-      status: { $in: [BOOKING_STATUS.CANCELLED, BOOKING_STATUS.REVOKED] },
-    }),
+    MakeupBooking.countDocuments(scope),
+    MakeupBooking.countDocuments({ ...scope, status: BOOKING_STATUS.CONFIRMED }),
+    MakeupBooking.countDocuments({ ...scope, status: { $in: CANCELLED_STATUSES } }),
   ]);
 
   return {
-    bookings,
+    bookings: await enrichBookings(bookings),
     total,
+    allCount,
     confirmedCount,
     cancelledCount,
     page: pageNum,
@@ -120,6 +141,7 @@ async function revokeBooking(adminUser, bookingId, reason, { ip } = {}) {
       await booking.save({ session });
 
       await RoomReservation.deleteMany({ bookingId: booking.bookingId }).session(session);
+      await cancelLinkedTeacherRequest(booking.bookingId, session);
 
       await writeAuditLog(
         {
@@ -170,6 +192,7 @@ async function detectMakeupConflicts({ roomId, dayOfWeek, slotIds }) {
   const confirmed = await MakeupBooking.find({
     roomId,
     status: BOOKING_STATUS.CONFIRMED,
+    date: { $gte: getTodayDateString() },
     slotIds: { $in: slotIds },
   });
   const conflicts = [];
@@ -184,9 +207,21 @@ async function detectMakeupConflicts({ roomId, dayOfWeek, slotIds }) {
   return conflicts;
 }
 
+// A displayed class spans several 30-minute entries; match all of them.
+function blockFilter({ sectionId, dayOfWeek, roomId, courseCode, startTime, endTime }) {
+  const text = (value) => String(value || '');
+  return {
+    sectionId: text(sectionId),
+    dayOfWeek: text(dayOfWeek),
+    roomId: text(roomId),
+    courseCode: text(courseCode).toUpperCase(),
+    startTime: { $gte: text(startTime), $lt: text(endTime) },
+  };
+}
+
 async function updateTimetable(adminUser, operation, payload, { ip } = {}) {
   if (operation === 'delete') {
-    const { entryId, sectionId, dayOfWeek, roomId, startTime } = payload || {};
+    const { entryId, ...block } = payload || {};
     const session = await mongoose.startSession();
     try {
       await session.withTransaction(async () => {
@@ -194,7 +229,7 @@ async function updateTimetable(adminUser, operation, payload, { ip } = {}) {
         if (entryId) {
           filter = { _id: entryId };
         } else {
-          filter = { sectionId, dayOfWeek, roomId, startTime };
+          filter = blockFilter(block);
         }
         const existing = await TimetableEntry.find(filter).session(session).lean();
         if (!existing.length) {
@@ -240,6 +275,7 @@ async function updateTimetable(adminUser, operation, payload, { ip } = {}) {
     courseCode,
     sectionId,
     instructor,
+    original,
     notifyStudents = false,
   } = payload || {};
 
@@ -278,7 +314,14 @@ async function updateTimetable(adminUser, operation, payload, { ip } = {}) {
   const session = await mongoose.startSession();
   try {
     await session.withTransaction(async () => {
-      if (operation === 'update' && entryId) {
+      if (operation === 'update' && original) {
+        const removed = await TimetableEntry.deleteMany(blockFilter(original)).session(session);
+        if (!removed.deletedCount) {
+          const err = new Error('This class was changed by someone else. Refresh and try again.');
+          err.statusCode = 404;
+          throw err;
+        }
+      } else if (operation === 'update' && entryId) {
         const oldEntry = await TimetableEntry.findById(entryId).session(session);
         if (oldEntry) {
           await TimetableEntry.deleteMany({
@@ -321,6 +364,7 @@ async function updateTimetable(adminUser, operation, payload, { ip } = {}) {
     if (err.code === 11000) {
       return { ok: false, status: 409, error: 'Room/Timeslot already booked' };
     }
+    if (err.statusCode === 404) return { ok: false, status: 404, error: err.message };
     return { ok: false, status: 500, error: 'Update failed. Contact support.' };
   } finally {
     await session.endSession();
@@ -565,15 +609,20 @@ async function createUserAccount(adminUser, payload, { ip } = {}) {
   if (role === ROLES.ADMIN) {
     return { ok: false, status: 403, error: 'Admin accounts are hardcoded and cannot be created dynamically.' };
   }
+  if (![ROLES.STUDENT, ROLES.CR].includes(role)) {
+    return { ok: false, status: 400, error: 'Role must be Student or CR' };
+  }
+  const section = sectionId && (await Section.findOne({ sectionId: String(sectionId) }).lean());
+  if (!section) return { ok: false, status: 400, error: 'Please select a valid Section / Batch' };
+  const { program, semester } = section;
+
   const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
   let created;
   if (role === ROLES.CR) {
-    if (!sectionId) return { ok: false, status: 400, error: 'sectionId is required for CR' };
-    created = await CR.create({ userId, studentId: userId, crId: userId, name, email, passwordHash, sectionId, representedSectionId: sectionId });
-    await CRMapping.create({ crId: userId, user: created._id, sectionId, courses });
+    created = await CR.create({ userId, studentId: userId, crId: userId, name, email, passwordHash, sectionId, representedSectionId: sectionId, program, semester });
+    await CRMapping.create({ crId: userId, user: created._id, sectionId, courses: courses.length ? courses : section.courses });
   } else {
-    if (!sectionId) return { ok: false, status: 400, error: 'sectionId is required for Student' };
-    created = await Student.create({ userId, studentId: userId, name, email, passwordHash, sectionId });
+    created = await Student.create({ userId, studentId: userId, name, email, passwordHash, sectionId, program, semester });
   }
 
   await writeAuditLog({
@@ -593,8 +642,12 @@ async function createUserAccount(adminUser, payload, { ip } = {}) {
 async function promoteStudentToCr(adminUser, userId, sectionId, courses = [], { ip } = {}) {
   const user = await User.findOne({ userId });
   if (!user) return { ok: false, status: 404, error: 'User not found' };
+  if (user.role !== ROLES.STUDENT) {
+    return { ok: false, status: 400, error: 'Only a student account can be made CR' };
+  }
   const targetSection = sectionId || user.sectionId;
-  if (!targetSection) return { ok: false, status: 400, error: 'sectionId is required' };
+  const section = targetSection && (await Section.findOne({ sectionId: String(targetSection) }).lean());
+  if (!section) return { ok: false, status: 400, error: 'Please select a valid Section / Batch' };
 
   await User.collection.updateOne(
     { _id: user._id },
@@ -610,7 +663,7 @@ async function promoteStudentToCr(adminUser, userId, sectionId, courses = [], { 
 
   await CRMapping.findOneAndUpdate(
     { crId: user.userId },
-    { $set: { crId: user.userId, user: user._id, sectionId: targetSection, courses, active: true } },
+    { $set: { crId: user.userId, user: user._id, sectionId: targetSection, courses: courses.length ? courses : section.courses, active: true } },
     { upsert: true }
   );
 

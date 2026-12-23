@@ -73,8 +73,10 @@ export default function CrBookingConfirmPage() {
             Booking Successful
           </div>
           <div>
-            Booking #{confirmed.booking.bookingId} is confirmed. {confirmed.notifications?.notifiedCount || 0}{' '}
-            students and the course instructor notified.
+            Booking #{confirmed.booking.bookingId} is confirmed.{' '}
+            {confirmed.notifications?.notifiedCount
+              ? `${confirmed.notifications.notifiedCount} people in your section were notified.`
+              : 'Nobody else in your section has an account to notify yet.'}
           </div>
         </BookingCard>
 
@@ -117,7 +119,7 @@ export default function CrBookingConfirmPage() {
           <div className="col-6">
             <div className="text-secondary small">Room</div>
             <div className="mono fw-semibold">
-              {pending.room.roomId} ({pending.room.capacity} seats)
+              {pending.room.roomId} ({pending.room.capacity} seats, {pending.room.capacity - pending.expectedAttendance} left over)
             </div>
           </div>
         </div>
@@ -144,8 +146,7 @@ export default function CrBookingConfirmPage() {
       <div className="mcss-card d-flex align-items-center gap-3 py-3">
         <i className="bi bi-megaphone fs-4" style={{ color: 'var(--mcss-navy)' }} />
         <div className="text-secondary" style={{ fontSize: '0.86rem' }}>
-          Locks Room {pending.room.roomId} and sends app + email alerts to all {pending.studentCount || 42} students
-          in {pending.sectionId}.
+          Reserves Room {pending.room.roomId} for {pending.expectedAttendance} people and notifies {pending.sectionId}.
         </div>
       </div>
 

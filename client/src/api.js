@@ -12,6 +12,22 @@ export function setStoredToken(token) {
   }
 }
 
+// Tell every open page in this browser that shared data changed.
+const CHANGE_EVENT = 'mcss:changed';
+const channel = 'BroadcastChannel' in window ? new BroadcastChannel(CHANGE_EVENT) : null;
+channel?.addEventListener('message', () => window.dispatchEvent(new Event(CHANGE_EVENT)));
+
+export function onDataChange(listener) {
+  window.addEventListener(CHANGE_EVENT, listener);
+  return () => window.removeEventListener(CHANGE_EVENT, listener);
+}
+
+function announceChange(path, method = 'GET') {
+  if (method === 'GET' || !/^\/api\/(cr\/bookings|admin|schedules|notifications)/.test(path)) return;
+  window.dispatchEvent(new Event(CHANGE_EVENT));
+  channel?.postMessage(null);
+}
+
 export async function apiFetch(path, options = {}) {
   const token = getStoredToken();
   const headers = {
@@ -35,6 +51,7 @@ export async function apiFetch(path, options = {}) {
       err.data = data;
       throw err;
     }
+    announceChange(path, options.method);
     return data;
   }
 

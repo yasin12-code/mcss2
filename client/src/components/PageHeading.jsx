@@ -1,5 +1,6 @@
 import React from 'react';
 import { BadgeCheck, CalendarDays } from 'lucide-react';
+import KineticTitle from './KineticTitle';
 import { useAuth } from '../context/AuthContext';
 
 const portals = { admin: 'Administration', cr: 'Class representative', teacher: 'Faculty', student: 'Student' };
@@ -8,10 +9,10 @@ export default function PageHeading({ title, subtitle, children, calendar = fals
   const { user } = useAuth();
   const today = new Date();
   return (
-    <section className="page-heading">
+    <section className="page-heading" key={title}>
       <div className="page-copy">
         <span className="page-label"><BadgeCheck size={16} /> {portals[user?.role] || 'Account security'}</span>
-        <h1>{title}<span aria-hidden="true">.</span></h1>
+        <KineticTitle text={title} />
         {subtitle && <p>{subtitle}</p>}
       </div>
       {calendar && <div className="date-stack" aria-label={today.toDateString()}>

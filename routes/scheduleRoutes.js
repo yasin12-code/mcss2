@@ -11,11 +11,13 @@ const Section = require('../models/Section');
 const Room = require('../models/Room');
 const Course = require('../models/Course');
 const { groupTimetableBlocks } = require('../services/studentService');
+const { CANCELLED_STATUSES, enrichBookings } = require('../services/bookingView');
 const { BOOKING_STATUS, ROLES } = require('../config/constants');
-const { getTodayDateString, validateTimeRange, isValidDateString, isPastDate, formatTime12h } = require('../utils/time');
+const { getTodayDateString, validateTimeRange, isValidDateString, isPastDate, formatTime12h, getDayOfWeekFromDate } = require('../utils/time');
 const { sendFastEmail } = require('../utils/mailer');
 
 const router = express.Router();
+const toRegex = (text) => new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
 router.use(authenticate);
 
 router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) => {
@@ -38,10 +40,10 @@ router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) 
     if (effectiveSectionId) ttQuery.sectionId = effectiveSectionId;
     if (dayOfWeek) ttQuery.dayOfWeek = String(dayOfWeek).trim();
     if (roomId) ttQuery.roomId = String(roomId).trim();
-    if (instructor) ttQuery.instructor = new RegExp(String(instructor).trim(), 'i');
+    if (instructor) ttQuery.instructor = toRegex(String(instructor).trim());
 
     if (role === 'teacher') {
-      const nameRegex = new RegExp(req.user.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      const nameRegex = toRegex(req.user.name);
       const coursesTaught = Array.isArray(req.user.coursesTaught) ? req.user.coursesTaught : [];
       ttQuery.$or = coursesTaught.length > 0
         ? [{ instructor: nameRegex }, { courseCode: { $in: coursesTaught } }]
@@ -49,7 +51,7 @@ router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) 
     }
 
     const mkQuery = {
-      status: BOOKING_STATUS.CONFIRMED,
+      status: { $in: [BOOKING_STATUS.CONFIRMED, ...CANCELLED_STATUSES] },
       date: { $gte: getTodayDateString() },
     };
     if (effectiveSectionId) mkQuery.sectionId = effectiveSectionId;
@@ -71,11 +73,12 @@ router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) 
       courseTitle: courseMap[b.courseCode]?.title || b.courseCode,
     }));
 
-    const enrichedMakeups = makeups.map((m) => ({
-      ...m,
-      courseTitle: courseMap[m.courseCode]?.title || m.courseCode,
-      instructorName: courseMap[m.courseCode]?.instructorName || '',
-    }));
+    const instructorRegex = instructor && toRegex(String(instructor).trim());
+    const visible = (await enrichBookings(makeups)).filter(
+      (m) =>
+        (!instructorRegex || instructorRegex.test(m.instructorName)) &&
+        (!dayOfWeek || getDayOfWeekFromDate(m.date) === ttQuery.dayOfWeek)
+    );
 
     const instructors = Array.from(
       new Set(
@@ -87,7 +90,8 @@ router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) 
 
     return res.status(200).json({
       blocks,
-      makeups: enrichedMakeups,
+      makeups: visible.filter((m) => m.status === BOOKING_STATUS.CONFIRMED),
+      cancelled: visible.filter((m) => m.status !== BOOKING_STATUS.CONFIRMED),
       sections,
       rooms,
       courses,
@@ -98,9 +102,9 @@ router.get('/', requireRole(ROLES.TEACHER, ROLES.ADMIN), async (req, res, next) 
   }
 });
 
-router.get('/teacher/me', async (req, res, next) => {
+router.get('/teacher/me', requireRole(ROLES.TEACHER), async (req, res, next) => {
   try {
-    const nameRegex = new RegExp(req.user.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const nameRegex = toRegex(req.user.name);
     const coursesTaught = Array.isArray(req.user.coursesTaught) ? req.user.coursesTaught : [];
 
     const ttQuery = coursesTaught.length > 0
@@ -121,28 +125,38 @@ router.get('/teacher/me', async (req, res, next) => {
     }));
 
     const relevantCodes = Array.from(new Set([...coursesTaught, ...blocks.map((b) => b.courseCode)]));
-    const makeups = relevantCodes.length > 0
-      ? await MakeupBooking.find({
-          courseCode: { $in: relevantCodes },
-          status: BOOKING_STATUS.CONFIRMED,
-          date: { $gte: getTodayDateString() },
-        })
-          .sort({ date: 1, startTime: 1 })
-          .lean()
-      : [];
-
-    const enrichedMakeups = makeups.map((m) => ({
-      ...m,
-      courseTitle: courseMap[m.courseCode]?.title || m.courseCode,
-    }));
+    // Other instructors teach the same course to other sections, so match the pair.
+    const taught = new Set(blocks.map((b) => `${b.sectionId}:${b.courseCode}`));
+    const requested = new Set(requests.map((r) => r.bookingId).filter(Boolean));
+    // Requests whose booking was cancelled before statuses were kept in step.
+    const cancelledIds = new Set(
+      await MakeupBooking.distinct('bookingId', {
+        bookingId: { $in: [...requested] },
+        status: { $in: CANCELLED_STATUSES },
+      })
+    );
+    const upcoming = await MakeupBooking.find({
+      $or: [{ courseCode: { $in: relevantCodes } }, { bookingId: { $in: [...requested] } }],
+      status: { $in: [BOOKING_STATUS.CONFIRMED, ...CANCELLED_STATUSES] },
+      date: { $gte: getTodayDateString() },
+    })
+      .sort({ date: 1, startTime: 1 })
+      .lean();
+    const mine = (await enrichBookings(upcoming)).filter(
+      (m) =>
+        taught.has(`${m.sectionId}:${m.courseCode}`) ||
+        coursesTaught.includes(m.courseCode) ||
+        requested.has(m.bookingId)
+    );
 
     return res.status(200).json({
       blocks,
-      makeups: enrichedMakeups,
+      makeups: mine.filter((m) => m.status === BOOKING_STATUS.CONFIRMED),
+      cancelled: mine.filter((m) => m.status !== BOOKING_STATUS.CONFIRMED),
       courses: relevantCodes.map((code) => courseMap[code]).filter(Boolean),
       allCourses: courses,
       sections,
-      requests,
+      requests: requests.map((r) => (cancelledIds.has(r.bookingId) ? { ...r, status: 'Cancelled' } : r)),
     });
   } catch (err) {
     return next(err);

@@ -1,48 +1,28 @@
 import PageHeading from '../components/PageHeading';
 import BookingCard from '../components/BookingCard';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { apiFetch, formatTime12h, formatShortDate } from '../api';
 import { useAuth } from '../context/AuthContext';
 import TopBar from '../components/TopBar';
 import ExcelTimetableGrid from '../components/ExcelTimetableGrid';
-
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
+import CancelledList from '../components/CancelledList';
+import Select from '../components/Select';
+import { hasEnded, printPage } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
 
 export default function SchedulesPage() {
   const { user } = useAuth();
-  const [blocks, setBlocks] = useState([]);
-  const [makeups, setMakeups] = useState([]);
-  const [sections, setSections] = useState([]);
-  const [rooms, setRooms] = useState([]);
-  const [instructors, setInstructors] = useState([]);
-
-  const [sectionId, setSectionId] = useState(user?.sectionId || '');
+  const [sectionId, setSectionId] = useState('');
   const [roomId, setRoomId] = useState('');
   const [instructor, setInstructor] = useState('');
-  const [loading, setLoading] = useState(true);
 
-  const loadSchedules = (sec = sectionId, rm = roomId, inst = instructor) => {
-    setLoading(true);
-    const params = new URLSearchParams();
-    if (sec) params.set('sectionId', sec);
-    if (rm) params.set('roomId', rm);
-    if (inst) params.set('instructor', inst);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    apiFetch(`/api/schedules${qs}`)
-      .then((d) => {
-        setBlocks(d.blocks || []);
-        setMakeups(d.makeups || []);
-        if (d.sections?.length) setSections(d.sections);
-        if (d.rooms?.length) setRooms(d.rooms);
-        if (d.instructors?.length) setInstructors(d.instructors);
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    loadSchedules(user?.sectionId || '', '', '');
-  }, []);
+  const { data, error, loading } = useLiveData(() => {
+    const filters = Object.entries({ sectionId, roomId, instructor }).filter(([, v]) => v);
+    return apiFetch(`/api/schedules?${new URLSearchParams(filters)}`);
+  }, [sectionId, roomId, instructor]);
+  const { blocks = [], sections = [], rooms = [], instructors = [], cancelled = [] } = data || {};
+  const makeups = (data?.makeups || []).filter((m) => !hasEnded(m));
+  const filterText = [sectionId, roomId && `Room ${roomId}`, instructor].filter(Boolean).join(', ');
 
   return (
     <div className="mcss-shell">
@@ -54,95 +34,68 @@ export default function SchedulesPage() {
           type="button"
           className="mcss-btn-soft py-2 px-3 no-print"
           style={{ fontSize: '0.85rem' }}
-          onClick={() => window.print()}
+          onClick={() => printPage(`MCSS schedule ${filterText}`.trim())}
         >
-          <i className="bi bi-printer" /> Print Schedule
+          <i className="bi bi-printer" /> Print / PDF
         </button>
       </PageHeading>
+      <p className="print-only">
+        {filterText || 'All sections'} · Printed {new Date().toLocaleDateString('en-GB', { dateStyle: 'long' })}
+      </p>
 
       <div className="mcss-card mb-3 no-print">
         <div className="row g-2">
           <div className="col-md-4">
             <label className="form-label small fw-semibold mb-1">Section / Batch</label>
-            {user?.role === 'admin' ? (
-              <select
-                className="mcss-input"
-                value={sectionId}
-                onChange={(e) => {
-                  setSectionId(e.target.value);
-                  loadSchedules(e.target.value, roomId, instructor);
-                }}
-              >
-                <option value="">All Sections ({sections.length})</option>
-                {sections.map((s) => (
-                  <option key={s.sectionId} value={s.sectionId}>
-                    {s.sectionId} — {s.name}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={user?.sectionId || 'Assigned Courses'}
-                disabled
-              />
-            )}
+            <Select
+              label="Section"
+              value={sectionId}
+              onChange={setSectionId}
+              options={[
+                { value: '', label: `All sections (${sections.length})` },
+                ...sections.map((x) => ({ value: x.sectionId, label: x.sectionId, hint: x.program })),
+              ]}
+            />
           </div>
           <div className="col-md-4">
             <label className="form-label small fw-semibold mb-1">Room / Lab</label>
-            <select
-              className="mcss-input"
+            <Select
+              label="Room"
               value={roomId}
-              onChange={(e) => {
-                setRoomId(e.target.value);
-                loadSchedules(sectionId, e.target.value, instructor);
-              }}
-            >
-              <option value="">All Rooms ({rooms.length})</option>
-              {rooms.map((r) => (
-                <option key={r.roomId} value={r.roomId}>
-                  {r.roomId} — {r.name}
-                </option>
-              ))}
-            </select>
+              onChange={setRoomId}
+              options={[
+                { value: '', label: `All rooms (${rooms.length})` },
+                ...rooms.map((r) => ({ value: r.roomId, label: r.name, hint: `${r.capacity} seats` })),
+              ]}
+            />
           </div>
           <div className="col-md-4">
             <label className="form-label small fw-semibold mb-1">Instructor / Professor</label>
-            <select
-              className="mcss-input"
+            <Select
+              label="Instructor"
               value={instructor}
-              onChange={(e) => {
-                setInstructor(e.target.value);
-                loadSchedules(sectionId, roomId, e.target.value);
-              }}
-            >
-              <option value="">All Instructors ({instructors.length})</option>
-              {instructors.map((inst) => (
-                <option key={inst} value={inst}>
-                  {inst}
-                </option>
-              ))}
-            </select>
+              onChange={setInstructor}
+              options={[{ value: '', label: `All instructors (${instructors.length})` }, ...instructors]}
+            />
           </div>
         </div>
       </div>
 
       {loading ? (
         <div className="mcss-card text-secondary">Loading schedules...</div>
+      ) : error && !data ? (
+        <div className="mcss-card text-danger">{error.message}</div>
       ) : (
         <ExcelTimetableGrid
           blocks={blocks}
           makeups={makeups}
-          showSection={user?.role === 'admin' && !sectionId}
+          showSection={!sectionId}
         />
       )}
 
       {makeups.length > 0 && (
         <div className="mt-4">
-          <div className="fw-bold mb-2" style={{ fontSize: '1.1rem' }}>
-            Upcoming Confirmed Makeup Classes
-          </div>
+          <h2 className="section-title">Upcoming makeup classes</h2>
           <div className="row g-2">
             {makeups.map((m) => (
               <div key={m.bookingId} className="col-md-4">
@@ -160,6 +113,7 @@ export default function SchedulesPage() {
           </div>
         </div>
       )}
+      <CancelledList bookings={cancelled} showSection />
     </div>
   );
 }

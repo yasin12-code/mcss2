@@ -17,11 +17,13 @@ const {
   isPastDate,
   getDayOfWeekFromDate,
   addDaysToDate,
+  getTodayDateString,
   timeToMinutes,
 } = require('../utils/time');
 const { findIdempotencyRecord, saveIdempotencyRecord } = require('../utils/idempotency');
 const { writeAuditLog } = require('../utils/audit');
 const notificationService = require('./notificationService');
+const { enrichBookings, cancelLinkedTeacherRequest } = require('./bookingView');
 
 async function resolveTargetSlots(start24, end24) {
   const allSlots = await SlotCatalog.find({}).sort({ order: 1 }).lean();
@@ -43,6 +45,15 @@ async function resolveTargetSlots(start24, end24) {
     });
   }
   return matching;
+}
+
+// Blank means the whole section; null means the value is not a usable head count.
+function resolveAttendance(value, section) {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return section?.studentCount || 30;
+  }
+  const count = Number(value);
+  return Number.isInteger(count) && count > 0 ? count : null;
 }
 
 async function findAvailableRoomsForSlot({ date, slotIds, expectedAttendance }) {
@@ -133,7 +144,6 @@ async function requestMakeup(crUser, payload) {
     endTime,
     expectedAttendance,
     notes = '',
-    idempotencyKey,
   } = payload || {};
 
   // Strict validations with exact messages required by Module 3
@@ -155,15 +165,13 @@ async function requestMakeup(crUser, payload) {
     return { ok: false, status: 400, error: timeCheck.error };
   }
 
-  if (idempotencyKey) {
-    const cached = await findIdempotencyRecord(idempotencyKey, crUser.userId, 'POST:/api/cr/requests');
-    if (cached) {
-      return { ok: true, status: cached.statusCode, data: cached.responseBody, idempotentHit: true };
-    }
-  }
-
+  // Availability is a live read. Replaying a stored answer would show rooms and
+  // seats that have since been booked or freed.
   const section = await Section.findOne({ sectionId: targetSectionId }).lean();
-  const attendance = Number(expectedAttendance) || section?.studentCount || 30;
+  const attendance = resolveAttendance(expectedAttendance, section);
+  if (!attendance) {
+    return { ok: false, status: 400, error: 'Attendees must be a whole number of at least 1' };
+  }
   const course = await Course.findOne({ courseCode: String(courseCode).trim().toUpperCase() }).lean();
   if (!course) {
     return { ok: false, status: 400, error: 'Invalid course code' };
@@ -207,16 +215,6 @@ async function requestMakeup(crUser, payload) {
     suggestions,
     message,
   };
-
-  if (idempotencyKey) {
-    await saveIdempotencyRecord({
-      key: idempotencyKey,
-      actorId: crUser.userId,
-      endpoint: 'POST:/api/cr/requests',
-      statusCode: 200,
-      responseBody,
-    });
-  }
 
   return { ok: true, status: 200, data: responseBody };
 }
@@ -271,7 +269,11 @@ async function bookMakeup(crUser, payload, { idempotencyKey, ip } = {}) {
     return { ok: false, status: 400, error: 'Invalid Time Format' };
   }
   const slotIds = targetSlots.map((s) => s.slotId);
-  const attendance = Number(expectedAttendance) || 30;
+  const section = await Section.findOne({ sectionId: targetSectionId }).lean();
+  const attendance = resolveAttendance(expectedAttendance, section);
+  if (!attendance) {
+    return { ok: false, status: 400, error: 'Attendees must be a whole number of at least 1' };
+  }
 
   const room = await Room.findOne({ roomId, active: true }).lean();
   if (!room) {
@@ -416,7 +418,7 @@ async function bookMakeup(crUser, payload, { idempotencyKey, ip } = {}) {
     status: 201,
     data: {
       message: responseMessage,
-      booking: createdBooking.toObject(),
+      booking: (await enrichBookings([createdBooking.toObject()]))[0],
       notifications: notifySummary,
     },
   };
@@ -432,6 +434,10 @@ async function cancelOwnBooking(crUser, bookingId, { ip } = {}) {
   }
   if (booking.status !== BOOKING_STATUS.CONFIRMED) {
     return { ok: false, status: 400, error: `Booking is already ${booking.status}` };
+  }
+
+  if (booking.date < getTodayDateString()) {
+    return { ok: false, status: 400, error: 'This class has already taken place and cannot be cancelled.' };
   }
 
   const hoursElapsed = (Date.now() - new Date(booking.createdAt).getTime()) / (1000 * 60 * 60);
@@ -451,6 +457,7 @@ async function cancelOwnBooking(crUser, bookingId, { ip } = {}) {
       booking.reason = 'Cancelled by CR';
       await booking.save({ session });
       await RoomReservation.deleteMany({ bookingId: booking.bookingId }).session(session);
+      await cancelLinkedTeacherRequest(booking.bookingId, session);
       await writeAuditLog(
         {
           actorId: crUser.userId,
@@ -482,14 +489,19 @@ async function getCrBookings(crUser) {
     CRMapping.findOne({ crId: crUser.crId || crUser.userId }).lean(),
     TeacherMakeupRequest.find({ sectionId: crUser.sectionId }).sort({ createdAt: -1 }).lean(),
   ]);
-  const courseMap = Object.fromEntries(courses.map((c) => [c.courseCode, c]));
-  const enriched = bookings.map((b) => ({
+  const today = getTodayDateString();
+  const cancelCutoff = Date.now() - CR_CANCEL_WINDOW_HOURS * 60 * 60 * 1000;
+  const enriched = (await enrichBookings(bookings)).map((b) => ({
     ...b,
-    courseTitle: courseMap[b.courseCode]?.title || b.courseCode,
+    canCancel:
+      b.status === BOOKING_STATUS.CONFIRMED &&
+      b.date >= today &&
+      new Date(b.createdAt).getTime() >= cancelCutoff,
   }));
   return {
     bookings: enriched,
     section,
+    cancelWindowHours: CR_CANCEL_WINDOW_HOURS,
     teacherRequests,
     courses: crMapping?.courses?.length
       ? courses.filter((c) => crMapping.courses.includes(c.courseCode))

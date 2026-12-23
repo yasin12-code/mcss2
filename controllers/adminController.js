@@ -52,7 +52,7 @@ async function updateTimetableEntry(req, res, next) {
     const result = await adminService.updateTimetable(
       req.user,
       'update',
-      { ...req.body, entryId: req.params.id },
+      { ...req.body, entryId: req.params.id === 'block' ? undefined : req.params.id },
       { ip: req.ip }
     );
     if (!result.ok) return res.status(result.status).json({ error: result.error });
@@ -67,7 +67,7 @@ async function deleteTimetableEntry(req, res, next) {
     const result = await adminService.updateTimetable(
       req.user,
       'delete',
-      { entryId: req.params.id, ...req.query },
+      { ...req.query, entryId: req.params.id === 'block' ? undefined : req.params.id },
       { ip: req.ip }
     );
     if (!result.ok) return res.status(result.status).json({ error: result.error });
@@ -126,7 +126,10 @@ async function flagBooking(req, res, next) {
 async function exportReports(req, res, next) {
   try {
     const format = (req.query.format || 'csv').toLowerCase();
-    const { bookings } = await adminService.monitorRequests({ ...req.query, limit: 500 });
+    const { bookings } = await adminService.monitorRequests(
+      { ...req.query, page: 1, limit: 5000 },
+      { maxLimit: 5000 }
+    );
 
     if (format === 'pdf') {
       const pdfBuf = await generateBookingsPdfBuffer(bookings);
@@ -204,6 +207,9 @@ async function createUser(req, res, next) {
 
 async function updateUserStatus(req, res, next) {
   try {
+    if (req.params.id === req.user.userId) {
+      return res.status(400).json({ error: 'You cannot disable your own account' });
+    }
     const user = await User.findOneAndUpdate(
       { userId: req.params.id },
       { $set: { active: Boolean(req.body.active) } },

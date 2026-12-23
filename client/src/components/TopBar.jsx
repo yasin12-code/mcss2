@@ -1,40 +1,38 @@
 import { ArrowLeft, Bell, BookOpenCheck, Settings, X } from 'lucide-react';
 import ThemeToggle from './ThemeToggle';
 import PageHeading from './PageHeading';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { apiFetch } from '../api';
 import { useAuth } from '../context/AuthContext';
+import useLiveData from '../lib/useLiveData';
 
 export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
   const [showNotifs, setShowNotifs] = useState(false);
+  const { data } = useLiveData(async () => (user ? apiFetch('/api/notifications') : null), [user?.userId]);
+  const notifications = data?.notifications || [];
+  const unreadCount = data?.unreadCount || 0;
 
-  const loadNotifications = async () => {
-    if (!user) return;
-    try {
-      const data = await apiFetch('/api/notifications');
-      setNotifications(data.notifications || []);
-      setUnreadCount(data.unreadCount || 0);
-    } catch {
-      // ignore polling errors
-    }
-  };
-
+  const notifArea = useRef(null);
   useEffect(() => {
-    loadNotifications();
-    const timer = setInterval(loadNotifications, 30000);
-    return () => clearInterval(timer);
-  }, [user?.userId]);
+    if (!showNotifs) return undefined;
+    const close = (e) => {
+      if (e.key ? e.key === 'Escape' : !notifArea.current?.contains(e.target)) setShowNotifs(false);
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('keydown', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', close);
+    };
+  }, [showNotifs]);
 
   const markRead = async (id) => {
     try {
       await apiFetch(`/api/notifications/${id}/read`, { method: 'PATCH' });
-      loadNotifications();
     } catch {
       // ignore
     }
@@ -46,7 +44,8 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
     if (n.type === 'timetable_changed') {
       return user?.role === 'admin' ? '/admin-timetable.html' : user?.role === 'teacher' ? '/teacher-dashboard.html' : '/timetable.html';
     }
-    if (n.type === 'confirmed' || n.type === 'revoked') {
+    if (n.type === 'booking_pending') return '/admin-bookings.html';
+    if (['confirmed', 'revoked', 'approved', 'rejected'].includes(n.type)) {
       if (user?.role === 'cr') return '/cr-my-bookings.html';
       if (user?.role === 'teacher') return '/teacher-dashboard.html';
       return '/makeups.html';
@@ -78,6 +77,7 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
       ]
     : isCr
       ? [
+          { to: '/student-dashboard.html', label: 'Dashboard' },
           { to: '/cr-my-bookings.html', label: 'My Bookings' },
           { to: '/cr-request.html', label: 'Book Makeup' },
           { to: '/timetable.html', label: 'My Schedule' },
@@ -105,7 +105,7 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
             </Link>
           ))}
         </nav>}
-        <div className="campus-tools">
+        <div className="campus-tools" ref={notifArea}>
           <ThemeToggle />
           {user && <>
             <button type="button" className="campus-tool" onClick={() => setShowNotifs(v => !v)}
@@ -116,11 +116,10 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
             <Link to="/settings.html" className="campus-tool" aria-label="Settings"
               aria-current={location.pathname === '/settings.html' ? 'page' : undefined}><Settings size={19} /></Link>
           </>}
-        </div>
 
         {showNotifs && (
         <div
-          className="mcss-card position-absolute end-0"
+          className="mcss-card notif-panel position-absolute end-0"
           style={{ top: 'calc(100% - 4px)', width: 'min(360px, 100%)', zIndex: 50, padding: '16px' }}
         >
           <div className="d-flex justify-content-between align-items-center mb-2">
@@ -150,7 +149,6 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
                   style={{
                     background: n.read ? 'var(--mcss-surface-soft)' : 'var(--mcss-green-soft)',
                     fontSize: '0.84rem',
-                    cursor: 'pointer',
                   }}
                 >
                   <div className="d-flex justify-content-between align-items-start gap-2">
@@ -176,6 +174,7 @@ export default function TopBar({ backTo, titleOverride, subtitleOverride }) {
           )}
         </div>
       )}
+        </div>
     </header>
     {backTo && (
       <PageHeading title={titleOverride} subtitle={subtitleOverride}>

@@ -12,7 +12,8 @@ const loginLimiter = rateLimit({
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: isTest ? 5000 : 500,
+  // Pages refresh themselves, and a whole campus can share one IP address.
+  max: isTest ? 5000 : 3000,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many requests. Please slow down.' },

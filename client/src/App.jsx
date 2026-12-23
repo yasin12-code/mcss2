@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { SettingsProvider } from './context/SettingsContext';
+import PageMotion from './components/PageMotion';
 import ChatbotWidget from './components/ChatbotWidget';
 
 const LoginPage = React.lazy(() => import('./pages/LoginPage'));
@@ -42,6 +43,7 @@ export default function App() {
     <SettingsProvider>
       <AuthProvider>
         <BrowserRouter>
+          <PageMotion />
           <React.Suspense fallback={<div className="mcss-shell py-5" role="status">Loading MCSS...</div>}>
           <Routes>
             <Route path="/" element={<Navigate to="/login.html" replace />} />

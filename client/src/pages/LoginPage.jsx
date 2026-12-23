@@ -3,6 +3,8 @@ import CampusHero from '../components/CampusHero';
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiFetch, setStoredToken } from '../api';
+import PasswordInput from '../components/PasswordInput';
+import Select from '../components/Select';
 import { useAuth } from '../context/AuthContext';
 
 export default function LoginPage() {
@@ -10,7 +12,6 @@ export default function LoginPage() {
   const [role, setRole] = useState('student');
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
-  const [showPass, setShowPass] = useState(false);
 
   // Sign-up fields
   const [name, setName] = useState('');
@@ -22,28 +23,23 @@ export default function LoginPage() {
   const [confirmPassword, setConfirmPassword] = useState('');
 
   const [catalog, setCatalog] = useState({ sections: [], instructors: [] });
+  const [catalogState, setCatalogState] = useState('loading'); // 'loading' | 'ready' | 'failed'
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
   const [loading, setLoading] = useState(false);
   const { setUser } = useAuth();
   const navigate = useNavigate();
 
-  useEffect(() => {
+  const loadCatalog = () => {
+    setCatalogState('loading');
     apiFetch('/api/auth/catalog')
       .then((d) => {
-        const secs = d.sections || [];
-        // Prefer Fall 2026 Excel sections first in dropdown
-        const sorted = [
-          ...secs.filter((s) => !s.sectionId.startsWith('SEC-')),
-          ...secs.filter((s) => s.sectionId.startsWith('SEC-')),
-        ];
-        setCatalog({ sections: sorted, instructors: d.instructors || [] });
-        if (sorted.length > 0 && !sectionId) {
-          setSectionId(sorted[0].sectionId);
-        }
+        setCatalog({ sections: d.sections || [], instructors: d.instructors || [] });
+        setCatalogState('ready');
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => setCatalogState('failed'));
+  };
+  useEffect(loadCatalog, []);
 
   const roleConfig = {
     student: { label: 'Student ID or Username' },
@@ -88,10 +84,18 @@ export default function LoginPage() {
     setUsername('');
     setPassword('');
     setConfirmPassword('');
-    setShowPass(false);
     setCode('');
     setError('');
     setSuccessMsg('');
+  }
+
+  function clearForm() {
+    clearCredentials();
+    setName('');
+    setEmail('');
+    setPhone('');
+    setSectionId('');
+    setDepartment('Computer Science');
   }
 
   function openPortal(e) {
@@ -99,10 +103,8 @@ export default function LoginPage() {
     const target = e.target.closest('a')?.hash?.slice(1);
     if (!['signup', 'login', ...Object.keys(roleConfig)].includes(target)) return;
     e.preventDefault();
-    clearCredentials();
-    setName('');
-    setEmail('');
-    setPhone('');
+    clearForm();
+    if (catalogState === 'failed') loadCatalog();
     setMode(target === 'signup' ? 'signup' : 'login');
     setRole(roleConfig[target] ? target : 'student');
     dialog.current.showModal();
@@ -159,6 +161,10 @@ export default function LoginPage() {
       setError('Passwords do not match');
       return;
     }
+    if (role === 'teacher' ? !name : !sectionId) {
+      setError(role === 'teacher' ? 'Please choose or type your name' : 'Please choose your section');
+      return;
+    }
     const controller = new AbortController();
     pendingRequest.current = controller;
     setLoading(true);
@@ -180,19 +186,18 @@ export default function LoginPage() {
       });
       if (controller.signal.aborted) return;
       if (data.pendingApproval) {
+        clearForm();
+        setMode('login');
         setSuccessMsg(
           data.message ||
             'Registration request sent to Admin! You will receive an email once your login is granted.'
         );
-        setMode('login');
-        setUserId('');
-        setPassword('');
-        setConfirmPassword('');
         return;
       }
       if (data.token) {
         setStoredToken(data.token);
       }
+      clearForm();
       setUser(data.user);
       navigate(data.redirectTo || '/student-dashboard.html');
     } catch (err) {
@@ -311,25 +316,13 @@ export default function LoginPage() {
 
               <div className="mb-4">
                 <label className="form-label fw-semibold mb-1">Password</label>
-                <div className="mcss-input-wrap">
-                  <i className="bi bi-lock left-icon" />
-                  <input
-                    type={showPass ? 'text' : 'password'}
-                    className="mcss-input has-left"
-                    aria-label="Password" required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    autoComplete="new-password"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm position-absolute end-0 me-2 text-secondary border-0 bg-transparent"
-                    onClick={() => setShowPass((v) => !v)}
-                    aria-label="Toggle password visibility"
-                  >
-                    <i className={`bi ${showPass ? 'bi-eye-slash' : 'bi-eye'}`} />
-                  </button>
-                </div>
+                <PasswordInput
+                  icon="bi-lock"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="new-password"
+                />
               </div>
 
               <button
@@ -345,20 +338,25 @@ export default function LoginPage() {
               <div className="row g-2 mb-2">
                 <div className="col-sm-6">
                   <label className="form-label fw-semibold small mb-1">Full Name</label>
-                  <input
-                    type="text"
-                    className="mcss-input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    list={role === 'teacher' ? 'excel-faculty-list' : undefined}
-                    required
-                  />
-                  {role === 'teacher' && (
-                    <datalist id="excel-faculty-list">
-                      {catalog.instructors.map((inst) => (
-                        <option key={inst} value={inst} />
-                      ))}
-                    </datalist>
+                  {role === 'teacher' ? (
+                    <Select
+                      label="Full name"
+                      placeholder="Choose your name"
+                      searchable
+                      allowCustom
+                      value={name}
+                      onChange={setName}
+                      options={catalog.instructors}
+                    />
+                  ) : (
+                    <input
+                      type="text"
+                      className="mcss-input"
+                      aria-label="Full name"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      required
+                    />
                   )}
                 </div>
                 <div className="col-sm-6">
@@ -410,29 +408,35 @@ export default function LoginPage() {
                 </div>
               ) : (
                 <div className="mb-2">
-                  <label className="form-label fw-semibold small mb-1">Registered Section / Batch (Excel Timetable)</label>
-                  <select
-                    className="mcss-input"
+                  <label className="form-label fw-semibold small mb-1">Section</label>
+                  <Select
+                    label="Section"
+                    placeholder={catalogState === 'loading' ? 'Loading sections...' : 'Choose your section'}
+                    emptyText="No sections available"
+                    disabled={catalogState !== 'ready'}
                     value={sectionId}
-                    onChange={(e) => setSectionId(e.target.value)}
-                    required
-                  >
-                    {catalog.sections.map((sec) => (
-                      <option key={sec.sectionId} value={sec.sectionId}>
-                        {sec.sectionId} — {sec.program} (Sem {sec.semester} · {sec.batch})
-                      </option>
-                    ))}
-                  </select>
+                    onChange={setSectionId}
+                    options={catalog.sections.map((sec) => ({
+                      value: sec.sectionId,
+                      label: sec.sectionId,
+                      hint: `${sec.program} · Semester ${sec.semester} · ${sec.batch}`,
+                    }))}
+                  />
+                  {catalogState === 'failed' && (
+                    <div className="small text-danger mt-1" role="alert">
+                      Could not load sections.{' '}
+                      <button type="button" className="btn btn-link btn-sm p-0" onClick={loadCatalog}>Try again</button>
+                    </div>
+                  )}
                 </div>
               )}
 
               <div className="row g-2 mb-3">
                 <div className="col-sm-6">
                   <label className="form-label fw-semibold small mb-1">Password</label>
-                  <input
-                    type={showPass ? 'text' : 'password'}
-                    className="mcss-input"
-                    autoComplete="new-password" minLength={6}
+                  <PasswordInput
+                    autoComplete="new-password"
+                    minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     required
@@ -440,9 +444,8 @@ export default function LoginPage() {
                 </div>
                 <div className="col-sm-6">
                   <label className="form-label fw-semibold small mb-1">Confirm Password</label>
-                  <input
-                    type={showPass ? 'text' : 'password'}
-                    className="mcss-input"
+                  <PasswordInput
+                    label="Confirm password"
                     autoComplete="new-password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}

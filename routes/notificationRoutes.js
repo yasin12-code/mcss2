@@ -6,7 +6,7 @@ const notificationController = require('../controllers/notificationController');
 
 const router = express.Router();
 
-router.use(authenticate, requireRole(ROLES.STUDENT, ROLES.CR, ROLES.ADMIN));
+router.use(authenticate, requireRole(ROLES.STUDENT, ROLES.CR, ROLES.TEACHER, ROLES.ADMIN));
 
 router.get('/', notificationController.list);
 router.patch('/:id/read', notificationController.markRead);

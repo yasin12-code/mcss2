@@ -1,19 +1,22 @@
 import PageHeading from '../components/PageHeading';
-import React, { useEffect, useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { apiFetch, formatTime12h } from '../api';
 import TopBar from '../components/TopBar';
+import Modal from '../components/Modal';
+import Select from '../components/Select';
+import { TIME_OPTIONS, endOptions, shiftEnd } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
+
+const timeOption = (t) => ({ value: t, label: formatTime12h(t) });
 
 export default function AdminTimetablePage() {
-  const [blocks, setBlocks] = useState([]);
-  const [sections, setSections] = useState([]);
-  const [courses, setCourses] = useState([]);
   const [sectionFilter, setSectionFilter] = useState('');
   const [viewTab, setViewTab] = useState('entries');
   const [search, setSearch] = useState('');
-  const [roomId, setRoomId] = useState('C-204');
-  const [courseCode, setCourseCode] = useState('CS-301');
-  const [sectionId, setSectionId] = useState('SEC-B');
-  const [dayOfWeek, setDayOfWeek] = useState('Thursday');
+  const [roomId, setRoomId] = useState('');
+  const [courseCode, setCourseCode] = useState('');
+  const [sectionId, setSectionId] = useState('');
+  const [dayOfWeek, setDayOfWeek] = useState('Monday');
   const [startTime, setStartTime] = useState('11:30');
   const [endTime, setEndTime] = useState('13:00');
   const [editing, setEditing] = useState(null);
@@ -25,34 +28,40 @@ export default function AdminTimetablePage() {
   const [bulkFile, setBulkFile] = useState(null);
   const [bulkReport, setBulkReport] = useState(null);
 
-  const loadTimetable = (q = search, sec = sectionFilter) => {
-    const params = new URLSearchParams();
-    if (q) params.set('search', q);
-    if (sec) params.set('sectionId', sec);
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    apiFetch(`/api/admin/timetable${qs}`)
-      .then((d) => setBlocks(d.blocks || []))
-      .catch(() => {});
-  };
+  const { data: timetable, error: loadError } = useLiveData(
+    () => apiFetch(`/api/admin/timetable?${new URLSearchParams({ search, sectionId: sectionFilter })}`),
+    [search, sectionFilter]
+  );
+  const { data: catalog } = useLiveData(() =>
+    Promise.all(['sections', 'courses', 'rooms'].map((name) => apiFetch(`/api/admin/${name}`).then((d) => d[name])))
+  );
+  const blocks = timetable?.blocks || [];
+  const [sections = [], courses = [], rooms = []] = catalog || [];
+  const formCard = useRef(null);
+  const [deleteTarget, setDeleteTarget] = useState(null);
 
-  useEffect(() => {
-    loadTimetable('', '');
-    apiFetch('/api/admin/sections')
-      .then((d) => setSections(d.sections || []))
-      .catch(() => {});
-    apiFetch('/api/admin/courses')
-      .then((d) => setCourses(d.courses || []))
-      .catch(() => {});
-  }, []);
+  const startEdit = (blk) => {
+    setRoomId(blk.roomId);
+    setCourseCode(blk.courseCode);
+    setSectionId(blk.sectionId);
+    setDayOfWeek(blk.dayOfWeek);
+    setStartTime(blk.startTime);
+    setEndTime(blk.endTime);
+    setEditing(blk);
+    setStatusMsg('');
+    setErrorMsg('');
+    formCard.current.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  };
 
   const handleSave = async (e) => {
     e.preventDefault();
     setStatusMsg('');
     setErrorMsg('');
     try {
-      const data = await apiFetch('/api/admin/timetable', {
-        method: 'POST',
+      const data = await apiFetch(editing ? '/api/admin/timetable/block' : '/api/admin/timetable', {
+        method: editing ? 'PUT' : 'POST',
         body: JSON.stringify({
+          original: editing || undefined,
           roomId,
           courseCode,
           sectionId,
@@ -63,26 +72,29 @@ export default function AdminTimetablePage() {
       });
       setStatusMsg(data.message || 'Changes Successful');
       setEditing(null);
-      loadTimetable();
     } catch (err) {
       setErrorMsg(err.message || 'Update failed. Contact support.');
     }
   };
 
   const handleDelete = async (blk) => {
-    if (!window.confirm(`Delete ${blk.courseCode} (${blk.sectionId}) in ${blk.roomId}?`)) return;
+    setErrorMsg('');
     try {
       const qs = new URLSearchParams({
         sectionId: blk.sectionId,
         dayOfWeek: blk.dayOfWeek,
         roomId: blk.roomId,
+        courseCode: blk.courseCode,
         startTime: blk.startTime,
+        endTime: blk.endTime,
       }).toString();
       await apiFetch(`/api/admin/timetable/block?${qs}`, { method: 'DELETE' });
-      setStatusMsg('Changes Successful');
-      loadTimetable();
+      setStatusMsg('Class deleted');
+      if (editing === blk) setEditing(null);
     } catch (err) {
       setErrorMsg(err.message);
+    } finally {
+      setDeleteTarget(null);
     }
   };
 
@@ -99,7 +111,6 @@ export default function AdminTimetablePage() {
       });
       setBulkReport(res);
       if (confirm) {
-        loadTimetable();
         setStatusMsg(res.message || 'Changes Successful');
       }
     } catch (err) {
@@ -136,112 +147,79 @@ export default function AdminTimetablePage() {
               style={{ background: 'var(--mcss-surface)' }}
               placeholder="Search Room, Course, Instructor, or Section..."
               value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                loadTimetable(e.target.value, sectionFilter);
-              }}
+              onChange={(e) => setSearch(e.target.value)}
             />
           </div>
         </div>
         <div className="col-md-5">
-          <select
-            className="mcss-input"
-            style={{ background: 'var(--mcss-surface)' }}
+          <Select
+            label="Filter by section"
             value={sectionFilter}
-            onChange={(e) => {
-              setSectionFilter(e.target.value);
-              loadTimetable(search, e.target.value);
-            }}
-          >
-            <option value="">All Sections ({sections.length})</option>
-            {sections.map((s) => (
-              <option key={s.sectionId} value={s.sectionId}>
-                {s.sectionId} — {s.name}
-              </option>
-            ))}
-          </select>
+            onChange={setSectionFilter}
+            options={[
+              { value: '', label: `All sections (${sections.length})` },
+              ...sections.map((x) => ({ value: x.sectionId, label: x.sectionId, hint: x.program })),
+            ]}
+          />
         </div>
       </div>
 
       {statusMsg && <div className="mcss-banner-green small fw-semibold">{statusMsg}</div>}
-      {errorMsg && <div className="alert alert-danger rounded-4 small">{errorMsg}</div>}
+      {(errorMsg || loadError) && <div className="mcss-banner-red small" role="alert">{errorMsg || loadError.message}</div>}
 
-      <div className="mcss-card">
+      <div className="mcss-card" ref={formCard}>
         <div className="fw-bold mb-3" style={{ fontSize: '1.1rem' }}>
-          {editing ? 'Edit Schedule Entry' : 'Schedule Entry'}
+          {editing ? `Edit ${editing.courseCode} for ${editing.sectionId}` : 'Add a class'}
         </div>
         <form onSubmit={handleSave}>
           <div className="row g-2 mb-2">
             <div className="col-6">
-              <label className="form-label small fw-semibold">Room ID</label>
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={roomId}
-                onChange={(e) => setRoomId(e.target.value)}
-              />
+              <label className="form-label small fw-semibold">Room</label>
+              <Select label="Room" placeholder="Choose a room" value={roomId} onChange={setRoomId}
+                options={rooms.map((r) => ({ value: r.roomId, label: r.name, hint: `${r.capacity} seats` }))} />
             </div>
             <div className="col-6">
-              <label className="form-label small fw-semibold">Course Code</label>
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={courseCode}
-                onChange={(e) => setCourseCode(e.target.value)}
-              />
+              <label className="form-label small fw-semibold">Course</label>
+              <Select label="Course" placeholder="Choose a course" value={courseCode} onChange={setCourseCode}
+                options={courses.map((c) => ({ value: c.courseCode, label: c.title, hint: c.courseCode }))} />
             </div>
           </div>
 
           <div className="row g-2 mb-2">
             <div className="col-6">
-              <label className="form-label small fw-semibold">Section ID</label>
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={sectionId}
-                onChange={(e) => setSectionId(e.target.value)}
-              />
+              <label className="form-label small fw-semibold">Section</label>
+              <Select label="Section" placeholder="Choose a section" value={sectionId} onChange={setSectionId}
+                options={sections.map((x) => ({ value: x.sectionId, label: x.sectionId, hint: x.program }))} />
             </div>
             <div className="col-6">
               <label className="form-label small fw-semibold">Day</label>
-              <select
-                className="mcss-input"
-                value={dayOfWeek}
-                onChange={(e) => setDayOfWeek(e.target.value)}
-              >
-                {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'].map((d) => (
-                  <option key={d} value={d}>
-                    {d}
-                  </option>
-                ))}
-              </select>
+              <Select label="Day" value={dayOfWeek} onChange={setDayOfWeek}
+                options={['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday']} />
             </div>
           </div>
 
           <div className="row g-2 mb-3">
             <div className="col-6">
-              <label className="form-label small fw-semibold">Start (24h)</label>
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={startTime}
-                onChange={(e) => setStartTime(e.target.value)}
-              />
+              <label className="form-label small fw-semibold">Start</label>
+              <Select label="Start time" searchable={false} value={startTime}
+                onChange={(t) => { setStartTime(t); setEndTime(shiftEnd(startTime, endTime, t)); }}
+                options={TIME_OPTIONS.slice(0, -1).map(timeOption)} />
             </div>
             <div className="col-6">
-              <label className="form-label small fw-semibold">End (24h)</label>
-              <input
-                type="text"
-                className="mcss-input mono"
-                value={endTime}
-                onChange={(e) => setEndTime(e.target.value)}
-              />
+              <label className="form-label small fw-semibold">End</label>
+              <Select label="End time" searchable={false} value={endTime} onChange={setEndTime}
+                options={endOptions(startTime).map(timeOption)} />
             </div>
           </div>
 
-          <button type="submit" className="mcss-btn-primary">
-            Validate & Save Changes
-          </button>
+          <div className="d-flex gap-2">
+            {editing && (
+              <button type="button" className="mcss-btn-soft" onClick={() => setEditing(null)}>Stop editing</button>
+            )}
+            <button type="submit" className="mcss-btn-primary" disabled={!roomId || !courseCode || !sectionId}>
+              {editing ? 'Save changes' : 'Add class'}
+            </button>
+          </div>
         </form>
       </div>
 
@@ -304,8 +282,8 @@ export default function AdminTimetablePage() {
       ) : blocks.length === 0 ? (
         <div className="mcss-card text-secondary">No timetable entries found.</div>
       ) : (
-        blocks.map((blk, i) => (
-          <div key={i} className="mcss-card d-flex justify-content-between align-items-center py-3">
+        blocks.map((blk) => (
+          <div key={[blk.sectionId, blk.dayOfWeek, blk.roomId, blk.startTime].join()} className="mcss-card d-flex justify-content-between align-items-center py-3">
             <div>
               <div className="mono fw-semibold" style={{ color: 'var(--mcss-teal)', fontSize: '0.84rem' }}>
                 {blk.roomId} · {blk.dayOfWeek} · {formatTime12h(blk.startTime)} – {formatTime12h(blk.endTime)}
@@ -318,15 +296,7 @@ export default function AdminTimetablePage() {
               <button
                 type="button"
                 className="btn btn-sm btn-light rounded-circle"
-                onClick={() => {
-                  setRoomId(blk.roomId);
-                  setCourseCode(blk.courseCode);
-                  setSectionId(blk.sectionId);
-                  setDayOfWeek(blk.dayOfWeek);
-                  setStartTime(blk.startTime);
-                  setEndTime(blk.endTime);
-                  setEditing(blk);
-                }}
+                onClick={() => startEdit(blk)}
                 aria-label="Edit entry"
               >
                 <i className="bi bi-pencil" />
@@ -334,7 +304,7 @@ export default function AdminTimetablePage() {
               <button
                 type="button"
                 className="btn btn-sm btn-light text-danger rounded-circle"
-                onClick={() => handleDelete(blk)}
+                onClick={() => setDeleteTarget(blk)}
                 aria-label="Delete entry"
               >
                 <i className="bi bi-trash" />
@@ -344,61 +314,63 @@ export default function AdminTimetablePage() {
         ))
       )}
 
-      {showBulk && (
-        <div
-          className="position-fixed top-0 start-0 w-100 h-100 d-flex align-items-center justify-content-center p-3"
-          style={{ background: 'rgba(15,23,42,0.45)', zIndex: 100 }}
-          onClick={() => setShowBulk(false)}
-        >
-          <div className="mcss-card w-100" style={{ maxWidth: '460px' }} onClick={(e) => e.stopPropagation()}>
-            <h5 className="fw-bold mb-2">Bulk CSV / Excel Upload</h5>
-            <p className="small text-secondary mb-3">
-              Columns: <code>roomId, dayOfWeek, startTime, endTime, courseCode, sectionId</code>
-            </p>
-            <input
-              type="file"
-              accept=".csv,.xlsx,.xls"
-              className="form-control mb-3"
-              onChange={(e) => setBulkFile(e.target.files?.[0] || null)}
-            />
-            {bulkReport && (
-              <div className="p-3 rounded-4 mb-3" style={{ background: 'var(--mcss-surface-soft)', fontSize: '0.86rem' }}>
-                <div>
-                  Total: <strong>{bulkReport.totalRows}</strong> | Valid:{' '}
-                  <strong className="text-success">{bulkReport.succeededCount}</strong> | Failed:{' '}
-                  <strong className="text-danger">{bulkReport.failedCount}</strong>
-                </div>
-                {bulkReport.errors?.length > 0 && (
-                  <ul className="mt-2 mb-0 ps-3 text-danger">
-                    {bulkReport.errors.slice(0, 5).map((er, idx) => (
-                      <li key={idx}>
-                        Row {er.row}: {er.reason}
-                      </li>
-                    ))}
-                  </ul>
-                )}
-              </div>
-            )}
-            <div className="d-flex gap-2">
-              <button
-                type="button"
-                className="mcss-btn-soft flex-fill"
-                onClick={() => handleBulkPreview(false)}
-              >
-                Validate
-              </button>
-              <button
-                type="button"
-                className="mcss-btn-primary flex-fill"
-                disabled={!bulkReport || bulkReport.succeededCount === 0}
-                onClick={() => handleBulkPreview(true)}
-              >
-                Confirm Import
-              </button>
+      <Modal open={showBulk} onClose={() => setShowBulk(false)} title="Import timetable">
+        <p className="small text-secondary mb-3">
+          Columns: <code>roomId, dayOfWeek, startTime, endTime, courseCode, sectionId</code>
+        </p>
+        <input
+          type="file"
+          accept=".csv,.xlsx,.xls"
+          className="form-control mb-3"
+          onChange={(e) => setBulkFile(e.target.files?.[0] || null)}
+        />
+        {bulkReport && (
+          <div className="p-3 rounded-4 mb-3" style={{ background: 'var(--mcss-surface-soft)', fontSize: '0.86rem' }}>
+            <div>
+              Total: <strong>{bulkReport.totalRows}</strong> | Valid:{' '}
+              <strong className="text-success">{bulkReport.succeededCount}</strong> | Failed:{' '}
+              <strong className="text-danger">{bulkReport.failedCount}</strong>
             </div>
+            {bulkReport.errors?.length > 0 && (
+              <ul className="mt-2 mb-0 ps-3 text-danger">
+                {bulkReport.errors.slice(0, 5).map((er, idx) => (
+                  <li key={idx}>
+                    Row {er.row}: {er.reason}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
+        )}
+        <div className="d-flex gap-2">
+          <button
+            type="button"
+            className="mcss-btn-soft flex-fill"
+            onClick={() => handleBulkPreview(false)}
+          >
+            Validate
+          </button>
+          <button
+            type="button"
+            className="mcss-btn-primary flex-fill"
+            disabled={!bulkReport || bulkReport.succeededCount === 0}
+            onClick={() => handleBulkPreview(true)}
+          >
+            Confirm Import
+          </button>
         </div>
-      )}
+      </Modal>
+
+      <Modal open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)} title="Delete this class?">
+        <p className="text-secondary">
+          {deleteTarget?.courseCode} for {deleteTarget?.sectionId}, {deleteTarget?.dayOfWeek}{' '}
+          {formatTime12h(deleteTarget?.startTime)} in Room {deleteTarget?.roomId}. This removes it from the weekly timetable.
+        </p>
+        <div className="d-flex gap-2">
+          <button type="button" className="mcss-btn-soft flex-fill" onClick={() => setDeleteTarget(null)}>Keep class</button>
+          <button type="button" className="mcss-btn-danger flex-fill" onClick={() => handleDelete(deleteTarget)}>Delete class</button>
+        </div>
+      </Modal>
     </div>
   );
 }

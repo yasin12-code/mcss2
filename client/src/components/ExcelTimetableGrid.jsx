@@ -1,9 +1,10 @@
 import BookingCard from '../components/BookingCard';
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import { formatShortDate, formatTime12h } from '../api';
+import { WEEKDAYS, localDate, toMins, weekdayOf } from '../lib/schedule';
+import useNow from '../lib/useNow';
 
-const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-const JS_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAYS = WEEKDAYS.slice(1, 6);
 
 // 15 half-hour slots from 08:30 to 16:00 (matches CS_Timetable_Fall_2026-V3.xlsx orientation)
 const TIME_SLOTS = [
@@ -23,11 +24,6 @@ const TIME_SLOTS = [
   { start: '15:00', end: '15:30', label: '3:00 - 3:30' },
   { start: '15:30', end: '16:00', label: '3:30 - 4:00' },
 ];
-
-function toMins(hhmm) {
-  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
-  return h * 60 + m;
-}
 
 const EXCEL_COURSE_COLORS = {
   'CS-101': '#DEEBF7',
@@ -66,143 +62,123 @@ function getExcelCellColor(item) {
   return EXCEL_PALETTE[hash % EXCEL_PALETTE.length];
 }
 
-function getNowContext() {
-  const now = new Date();
-  const dayName = JS_WEEKDAYS[now.getDay()];
-  const mins = now.getHours() * 60 + now.getMinutes();
-  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
-  return { dayName, mins, todayStr };
+const DAY_START = toMins(TIME_SLOTS[0].start);
+
+/**
+ * Place a day's classes into rows. Classes that overlap (a makeup booked
+ * during a lab, for example) get a row each, so none of them is hidden.
+ */
+function layoutDay(items) {
+  const rows = [];
+  for (const item of items) {
+    const from = Math.max(0, Math.floor((toMins(item.startTime) - DAY_START) / 30));
+    const to = Math.min(TIME_SLOTS.length, Math.max(from + 1, Math.ceil((toMins(item.endTime) - DAY_START) / 30)));
+    if (from >= TIME_SLOTS.length) continue;
+    let row = rows.find((cells) => cells.every((c) => to <= c.from || from >= c.to));
+    if (!row) rows.push((row = []));
+    row.push({ item, from, to });
+  }
+  rows.forEach((cells) => cells.sort((a, b) => a.from - b.from));
+  return rows.length ? rows : [[]];
 }
 
 export default function ExcelTimetableGrid({ blocks = [], makeups = [], showSection = false }) {
-  const [nowCtx, setNowCtx] = useState(getNowContext);
+  const now = useNow();
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const todayName = WEEKDAYS[now.getDay()];
 
-  useEffect(() => {
-    const timer = setInterval(() => setNowCtx(getNowContext()), 30000);
-    return () => clearInterval(timer);
-  }, []);
+  const isLive = (item, day) =>
+    day === todayName &&
+    (!item.date || item.date === localDate(0, now)) &&
+    nowMins >= toMins(item.startTime) &&
+    nowMins < toMins(item.endTime);
 
-  const isItemLive = (item, dayName) => {
-    if (dayName !== nowCtx.dayName) return false;
-    if (item.kind === 'makeup' && item.date && item.date !== nowCtx.todayStr) return false;
-    return nowCtx.mins >= toMins(item.startTime) && nowCtx.mins < toMins(item.endTime);
+  const itemsFor = (day) => {
+    const byStart = (a, b) => a.startTime.localeCompare(b.startTime);
+    return [
+      ...blocks.filter((b) => b.dayOfWeek === day).map((b) => ({ ...b, kind: 'regular' })).sort(byStart),
+      ...makeups.filter((m) => weekdayOf(m.date) === day).map((m) => ({ ...m, kind: 'makeup' })).sort(byStart),
+    ];
   };
 
-  const slotStarts = TIME_SLOTS.map((s) => toMins(s.start));
+  const renderCell = ({ item, from, to }, day) => {
+    const live = isLive(item, day);
+    const makeup = item.kind === 'makeup';
+    const compact = to - from === 1;
+    return (
+      <td
+        key={from}
+        colSpan={to - from}
+        className={['mcss-excel-cell', makeup && 'makeup ticket-cell', compact && 'compact', live && 'live-now'].filter(Boolean).join(' ')}
+        style={{ '--course-color': getExcelCellColor(item) }}
+      >
+        <BookingCard booking={makeup ? item : null} className="" compact={compact}>
+          {live && (
+            <span className="mcss-live-badge mb-1">
+              <span className="mcss-live-dot" /> {compact ? 'Now' : 'Ongoing'}
+            </span>
+          )}
+          <div className="grid-title">{item.courseTitle || item.courseCode}</div>
+          <div className="grid-meta mono fw-semibold">
+            {item.courseCode}{compact ? <br /> : ' · '}{item.roomId.startsWith('CL') ? item.roomId : `Room ${item.roomId}`}
+          </div>
+          <div className="grid-meta">
+            {!compact && (item.instructor || item.instructorName || 'TBA')}
+            {showSection && item.sectionId && `${compact ? '' : ' · '}${item.sectionId}`}
+          </div>
+          <div className="grid-meta mono">
+            {formatTime12h(item.startTime)} – {formatTime12h(item.endTime)}
+          </div>
+          {makeup && <span className="mcss-pill mcss-pill-green">{compact ? '' : 'Makeup · '}{formatShortDate(item.date)}</span>}
+        </BookingCard>
+      </td>
+    );
+  };
 
-  const getItemsForDay = (dayName) => {
-    const regular = blocks
-      .filter((b) => b.dayOfWeek === dayName)
-      .map((b) => ({ ...b, kind: 'regular' }));
-    const mk = makeups
-      .filter((m) => {
-        const [y, mo, d] = m.date.split('-').map(Number);
-        return JS_WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()] === dayName;
-      })
-      .map((m) => ({ ...m, kind: 'makeup' }));
-    return [...regular, ...mk].sort((a, b) => a.startTime.localeCompare(b.startTime));
+  const renderRow = (cells, day) => {
+    const out = [];
+    let col = 0;
+    for (const cell of cells) {
+      while (col < cell.from) out.push(<td key={col++} className="mcss-excel-empty" />);
+      out.push(renderCell(cell, day));
+      col = cell.to;
+    }
+    while (col < TIME_SLOTS.length) out.push(<td key={col++} className="mcss-excel-empty" />);
+    return out;
   };
 
   return (
-    <div className="mcss-card p-0 overflow-hidden">
+    <div className="mcss-card timetable-card p-0 overflow-hidden">
       <div className="table-responsive">
         <table className="mcss-excel-table">
           <thead>
             <tr>
-              <th className="mcss-excel-corner">
-                Time &rarr;
-                <br />
-                Day &darr;
-              </th>
+              <th className="mcss-excel-corner">Day / Time</th>
               {TIME_SLOTS.map((s) => {
                 const [from, to] = s.label.split(' - ');
-                const isLiveCol = nowCtx.mins >= toMins(s.start) && nowCtx.mins < toMins(s.end);
+                const live = nowMins >= toMins(s.start) && nowMins < toMins(s.end);
                 return (
-                  <th key={s.start} className={`mcss-excel-time-th ${isLiveCol ? 'live-col' : ''}`}>
+                  <th key={s.start} className={`mcss-excel-time-th ${live ? 'live-col' : ''}`}>
                     <div>{from}</div>
-                    <div className="text-secondary" style={{ fontSize: '0.66rem', fontWeight: 600 }}>
-                      {to}
-                    </div>
+                    <div className="text-secondary">{to}</div>
                   </th>
                 );
               })}
             </tr>
           </thead>
           <tbody>
-            {WEEKDAYS.map((day) => {
-              const items = getItemsForDay(day);
-              const cells = [];
-              let idx = 0;
-
-              while (idx < TIME_SLOTS.length) {
-                const slotStartMin = slotStarts[idx];
-                const matching = items.filter((item) => {
-                  const sMin = toMins(item.startTime);
-                  return sMin >= slotStartMin && sMin < slotStartMin + 30;
-                });
-
-                if (matching.length === 0) {
-                  cells.push(<td key={`${day}-${idx}`} className="mcss-excel-empty" />);
-                  idx += 1;
-                } else {
-                  const primary = matching[0];
-                  const cellLive = matching.some((m) => isItemLive(m, day));
-                  const endMin = Math.min(toMins(primary.endTime), 16 * 60);
-                  const span = Math.max(
-                    1,
-                    Math.min(TIME_SLOTS.length - idx, Math.ceil((endMin - slotStartMin) / 30))
-                  );
-                  cells.push(
-                    <td
-                      key={`${day}-${idx}`}
-                      colSpan={span}
-                      className={`mcss-excel-cell ${primary.kind === 'makeup' ? 'makeup' : ''} ${cellLive ? 'live-now' : ''}`}
-                      style={{ '--course-color': getExcelCellColor(primary) }}
-                    >
-                      {matching.map((item, mIdx) => {
-                        const live = isItemLive(item, day);
-                        return (
-                          <BookingCard booking={item.kind === 'makeup' ? item : null} key={mIdx} className={mIdx > 0 ? 'mt-2 pt-2 border-top border-dark-subtle' : ''}>
-                            {live && (
-                              <div className="mb-1">
-                                <span className="mcss-live-badge">
-                                  <span className="mcss-live-dot" /> ONGOING
-                                </span>
-                              </div>
-                            )}
-                            <div className="fw-bold" style={{ fontSize: '0.82rem', lineHeight: 1.25, color: 'var(--mcss-text)' }}>
-                              {item.courseTitle || item.courseCode}
-                            </div>
-                            <div className="mono mt-1 fw-semibold" style={{ fontSize: '0.73rem', color: 'var(--mcss-text)' }}>
-                              {item.courseCode} · Room {item.roomId}
-                            </div>
-                            <div style={{ fontSize: '0.72rem', color: 'var(--mcss-text)' }}>
-                              {item.instructor || item.instructorName || 'TBA'}
-                              {showSection && item.sectionId ? ` · ${item.sectionId}` : ''}
-                            </div>
-                            <div className="mono" style={{ fontSize: '0.7rem', color: 'var(--mcss-text)' }}>
-                              {formatTime12h(item.startTime)}–{formatTime12h(item.endTime)}
-                            </div>
-                            {item.kind === 'makeup' && (
-                              <span className="mcss-pill mcss-pill-confirmed mt-1" style={{ fontSize: '0.68rem' }}>
-                                MAKEUP · {formatShortDate(item.date)}
-                              </span>
-                            )}
-                          </BookingCard>
-                        );
-                      })}
-                    </td>
-                  );
-                  idx += span;
-                }
-              }
-
-              return (
-                <tr key={day}>
-                  <th className={`mcss-excel-day-th ${day === nowCtx.dayName ? 'live-day' : ''}`}>{day}</th>
-                  {cells}
+            {DAYS.map((day) => {
+              const rows = layoutDay(itemsFor(day));
+              return rows.map((cells, i) => (
+                <tr key={`${day}-${i}`}>
+                  {i === 0 && (
+                    <th rowSpan={rows.length} className={`mcss-excel-day-th ${day === todayName ? 'live-day' : ''}`}>
+                      {day}
+                    </th>
+                  )}
+                  {renderRow(cells, day)}
                 </tr>
-              );
+              ));
             })}
           </tbody>
         </table>

@@ -65,7 +65,7 @@ button.theme-toggle {
 }
 .theme-toggle::before {
   content: ''; position: absolute; left: 3px; width: 28px; height: 28px; border-radius: 50%;
-  background: var(--accent-wash); box-shadow: 0 3px 8px #514ae044; transition: transform .25s;
+  background: var(--accent-wash); box-shadow: 0 3px 8px #514ae044; transition: transform .4s cubic-bezier(.3, 1.4, .5, 1);
 }
 .theme-toggle[aria-checked=true]::before { transform: translateX(32px); }
 .theme-toggle svg { position: relative; }
@@ -73,7 +73,6 @@ button.theme-toggle {
 [data-theme=dark] .campus-hero, [data-theme=dark] .campus-hero .theme-toggle { filter: invert(.94) hue-rotate(180deg); }
 .page-heading {
   position: relative; justify-content: space-between; gap: 20px; padding: 40px 0 34px;
-  animation: rise-in .45s ease-out both;
 }
 .page-copy { min-width: 0; }
 .page-label {
@@ -83,10 +82,10 @@ button.theme-toggle {
   letter-spacing: .16em; text-transform: uppercase;
 }
 .page-heading h1 {
-  font-size: clamp(2rem,4.3vw,3.7rem); font-weight: 750; line-height: 1.12; letter-spacing: -.065em;
+  font-size: clamp(2rem,4.3vw,3.7rem); font-weight: 700; line-height: 1.12; letter-spacing: -.065em;
   margin: 12px 0 8px; overflow-wrap: anywhere;
 }
-.page-heading h1 span { color: var(--mcss-blue); }
+.page-heading h1 .title-dot { color: var(--mcss-blue); }
 .page-heading p { margin: 0; color: var(--mcss-muted); overflow-wrap: anywhere; }
 .page-actions { flex-wrap: wrap; gap: 10px; }
 .date-stack {
@@ -106,7 +105,7 @@ button.theme-toggle {
 }
 .date-stack strong { display: block; font-size: 2.5rem; letter-spacing: -.07em; line-height: 1.2; }
 .date-stack small { color: var(--mcss-muted); font-size: .75rem; }
-@keyframes rise-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 
 /* Dashboard actions, forms and schedule views */
 .mcss-card, .mcss-action-card {
@@ -123,7 +122,6 @@ button.theme-toggle {
 .student-actions .mcss-action-card { min-height: 132px; }
 .admin-actions, .settings-layout { display: grid; gap: 18px; grid-template-columns: repeat(2,minmax(0,1fr)); }
 .admin-actions .mcss-action-card { margin-bottom: 0; }
-.admin-actions > :first-child { grid-column: 1/-1; }
 .metric-row .mcss-card { overflow: hidden; height: 100%; }
 .metric-row .mcss-card::after {
   content: ''; position: absolute; right: -24px; bottom: -48px; width: 120px; height: 120px;

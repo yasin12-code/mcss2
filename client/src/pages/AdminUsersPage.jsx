@@ -1,44 +1,45 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { apiFetch, formatTime12h } from '../api';
 import TopBar from '../components/TopBar';
+import PasswordInput from '../components/PasswordInput';
+import Select from '../components/Select';
+import { useAuth } from '../context/AuthContext';
+import useLiveData from '../lib/useLiveData';
 
 export default function AdminUsersPage() {
-  const [users, setUsers] = useState([]);
-  const [pendingSignups, setPendingSignups] = useState([]);
-  const [emailLogs, setEmailLogs] = useState([]);
+  const { user: me } = useAuth();
+  const { data, error: loadError } = useLiveData(() =>
+    Promise.all(['admin/users', 'admin/signups/pending', 'mail/logs', 'admin/sections'].map((p) => apiFetch(`/api/${p}`)))
+  );
+  const [users = [], pendingSignups = [], emailLogs = [], sections = []] = data
+    ? [data[0].users, data[1].users, data[2].logs, data[3].sections]
+    : [];
+  const [userSearch, setUserSearch] = useState('');
+  const shownUsers = users.filter((u) =>
+    `${u.name} ${u.userId} ${u.role} ${u.sectionId || ''}`.toLowerCase().includes(userSearch.trim().toLowerCase())
+  );
   const [userId, setUserId] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('Student@123');
+  const [password, setPassword] = useState('');
   const [role, setRole] = useState('student');
-  const [sectionId, setSectionId] = useState('SEC-B');
+  const [sectionId, setSectionId] = useState('');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
 
   // Student timetable lookup (TC-C8)
-  const [lookupId, setLookupId] = useState('240201094');
+  const [lookupId, setLookupId] = useState('');
   const [studentTt, setStudentTt] = useState(null);
 
   // Admin MFA setup
   const [mfaData, setMfaData] = useState(null);
   const [mfaCode, setMfaCode] = useState('');
 
-  const loadUsers = () => {
-    apiFetch('/api/admin/users').then((d) => setUsers(d.users || [])).catch(() => {});
-    apiFetch('/api/admin/signups/pending').then((d) => setPendingSignups(d.users || [])).catch(() => {});
-    apiFetch('/api/mail/logs').then((d) => setEmailLogs(d.logs || [])).catch(() => {});
-  };
-
-  useEffect(() => {
-    loadUsers();
-  }, []);
-
   const handleApproveSignup = async (uid) => {
     setErr('');
     try {
       const res = await apiFetch(`/api/admin/signups/${uid}/approve`, { method: 'POST' });
       setMsg(res.message || `Approved ${uid} and queued automatic email.`);
-      loadUsers();
     } catch (e2) {
       setErr(e2.message);
     }
@@ -49,7 +50,6 @@ export default function AdminUsersPage() {
     try {
       const res = await apiFetch(`/api/admin/signups/${uid}/reject`, { method: 'POST' });
       setMsg(res.message || `Rejected ${uid}.`);
-      loadUsers();
     } catch (e2) {
       setErr(e2.message);
     }
@@ -59,6 +59,10 @@ export default function AdminUsersPage() {
     e.preventDefault();
     setMsg('');
     setErr('');
+    if (!sectionId) {
+      setErr('Please choose a section for the new account');
+      return;
+    }
     try {
       await apiFetch('/api/admin/users', {
         method: 'POST',
@@ -68,28 +72,35 @@ export default function AdminUsersPage() {
       setUserId('');
       setName('');
       setEmail('');
-      loadUsers();
+      setPassword('');
+      setSectionId('');
     } catch (e2) {
       setErr(e2.message);
     }
   };
 
-  const handleToggleActive = async (u) => {
-    await apiFetch(`/api/admin/users/${u.userId}/status`, {
-      method: 'PATCH',
-      body: JSON.stringify({ active: !u.active }),
-    });
-    loadUsers();
+  const updateUser = async (request, done) => {
+    setMsg('');
+    setErr('');
+    try {
+      await request();
+      setMsg(done);
+    } catch (e2) {
+      setErr(e2.message);
+    }
   };
 
-  const handlePromoteCr = async (u) => {
-    await apiFetch(`/api/admin/users/${u.userId}/assign-cr`, {
-      method: 'POST',
-      body: JSON.stringify({ sectionId: u.sectionId || 'SEC-B' }),
-    });
-    setMsg(`${u.userId} assigned CR role.`);
-    loadUsers();
-  };
+  const handleToggleActive = (u) =>
+    updateUser(
+      () => apiFetch(`/api/admin/users/${u.userId}/status`, { method: 'PATCH', body: JSON.stringify({ active: !u.active }) }),
+      `${u.name} is now ${u.active ? 'disabled' : 'enabled'}.`
+    );
+
+  const handlePromoteCr = (u) =>
+    updateUser(
+      () => apiFetch(`/api/admin/users/${u.userId}/assign-cr`, { method: 'POST', body: JSON.stringify({ sectionId: u.sectionId }) }),
+      `${u.name} is now the CR for ${u.sectionId}.`
+    );
 
   const handleLookupTimetable = async (e) => {
     e.preventDefault();
@@ -104,8 +115,12 @@ export default function AdminUsersPage() {
   };
 
   const handleSetupMfa = async () => {
-    const data = await apiFetch('/api/auth/mfa/setup', { method: 'POST' });
-    setMfaData(data);
+    setErr('');
+    try {
+      setMfaData(await apiFetch('/api/auth/mfa/setup', { method: 'POST' }));
+    } catch (e2) {
+      setErr(e2.message);
+    }
   };
 
   const handleVerifyMfa = async (e) => {
@@ -128,7 +143,7 @@ export default function AdminUsersPage() {
       <TopBar backTo="/admin-dashboard.html" titleOverride="Users & Schedules" subtitleOverride="Manage users, CRs & MFA" />
 
       {msg && <div className="mcss-banner-green small fw-semibold">{msg}</div>}
-      {err && <div className="alert alert-danger rounded-4 small">{err}</div>}
+      {(err || loadError) && <div className="mcss-banner-red small" role="alert">{err || loadError.message}</div>}
 
       {/* Pending Signup Requests (Student / CR / Teacher) */}
       <div className="mcss-card">
@@ -178,7 +193,7 @@ export default function AdminUsersPage() {
       <div className="mcss-card">
         <div className="fw-bold mb-2" style={{ fontSize: '1.05rem' }}>
           <i className="bi bi-envelope-check me-2" />
-          Fast Automatic Email Log ({emailLogs.length})
+          Recent emails ({emailLogs.length})
         </div>
         {emailLogs.length === 0 ? (
           <div className="text-secondary small">No automatic emails dispatched yet.</div>
@@ -204,7 +219,9 @@ export default function AdminUsersPage() {
           <input
             type="text"
             className="mcss-input mono"
-            placeholder="Student ID (e.g. 240201094)"
+            placeholder="Student ID"
+            aria-label="Student ID"
+            required
             value={lookupId}
             onChange={(e) => setLookupId(e.target.value)}
           />
@@ -217,7 +234,7 @@ export default function AdminUsersPage() {
             <div className="fw-bold mb-1">
               {studentTt.student?.name} ({studentTt.sectionId})
             </div>
-            {(studentTt.blocks || []).slice(0, 5).map((b, i) => (
+            {(studentTt.blocks || []).map((b, i) => (
               <div key={i} className="mono text-secondary">
                 {b.dayOfWeek}: {b.courseCode} · {formatTime12h(b.startTime)} · Room {b.roomId}
               </div>
@@ -272,22 +289,17 @@ export default function AdminUsersPage() {
               <input className="mcss-input" type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required />
             </div>
             <div className="col-6">
-              <input className="mcss-input" type="password" placeholder="Password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+              <PasswordInput placeholder="Password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} required />
             </div>
           </div>
           <div className="row g-2 mb-3">
             <div className="col-6">
-              <select className="mcss-input" value={role} onChange={(e) => setRole(e.target.value)}>
-                <option value="student">Student</option>
-                <option value="cr">CR</option>
-              </select>
+              <Select label="Role" value={role} onChange={setRole}
+                options={[{ value: 'student', label: 'Student' }, { value: 'cr', label: 'CR' }]} />
             </div>
             <div className="col-6">
-              <select className="mcss-input" value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
-                <option value="SEC-A">SEC-A</option>
-                <option value="SEC-B">SEC-B</option>
-                <option value="SEC-C">SEC-C</option>
-              </select>
+              <Select label="Section" placeholder="Choose a section" value={sectionId} onChange={setSectionId}
+                options={sections.map((x) => ({ value: x.sectionId, label: x.sectionId, hint: x.program }))} />
             </div>
           </div>
           <button type="submit" className="mcss-btn-primary">
@@ -296,26 +308,33 @@ export default function AdminUsersPage() {
         </form>
       </div>
 
-      <div className="fw-bold mb-2">All Accounts ({users.length})</div>
-      {users.slice(0, 20).map((u) => (
+      <div className="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+        <h2 className="section-title m-0">All accounts ({users.length})</h2>
+        <input className="mcss-input" style={{ maxWidth: 300 }} placeholder="Search name, ID, role or section"
+          aria-label="Search accounts" value={userSearch} onChange={(e) => setUserSearch(e.target.value)} />
+      </div>
+      {shownUsers.length === 0 && <div className="mcss-card text-secondary">No accounts found.</div>}
+      {shownUsers.map((u) => (
         <div key={u.userId} className="mcss-card py-3 d-flex justify-content-between align-items-center">
           <div>
             <div className="fw-bold">
               {u.name} <span className="mono small text-secondary">({u.userId})</span>
             </div>
             <div className="small text-secondary">
-              {u.role.toUpperCase()} {u.sectionId ? `· ${u.sectionId}` : ''} · {u.active ? 'Active' : 'Disabled'}
+              {u.role.toUpperCase()} {u.sectionId ? `· ${u.sectionId}` : ''} · {u.approvalStatus === 'Pending' ? 'Waiting for approval' : u.approvalStatus === 'Rejected' ? 'Rejected' : u.active ? 'Active' : 'Disabled'}
             </div>
           </div>
           <div className="d-flex gap-2">
-            {u.role === 'student' && (
+            {u.role === 'student' && u.active && (
               <button type="button" className="btn btn-sm btn-outline-primary rounded-pill" onClick={() => handlePromoteCr(u)}>
                 Make CR
               </button>
             )}
-            <button type="button" className="btn btn-sm btn-outline-secondary rounded-pill" onClick={() => handleToggleActive(u)}>
-              {u.active ? 'Disable' : 'Enable'}
-            </button>
+            {u.userId !== me?.userId && (!u.approvalStatus || u.approvalStatus === 'Approved') && (
+              <button type="button" className="btn btn-sm btn-outline-secondary rounded-pill" onClick={() => handleToggleActive(u)}>
+                {u.active ? 'Disable' : 'Enable'}
+              </button>
+            )}
           </div>
         </div>
       ))}

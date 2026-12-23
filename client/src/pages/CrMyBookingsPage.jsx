@@ -1,42 +1,38 @@
 import PageHeading from '../components/PageHeading';
 import BookingCard from '../components/BookingCard';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { apiFetch, formatShortDate, formatTime12h } from '../api';
 import { useAuth } from '../context/AuthContext';
 import TopBar from '../components/TopBar';
+import Modal from '../components/Modal';
+import StatusPill from '../components/StatusPill';
+import { bookingStatus, isCancelled } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
 
 export default function CrMyBookingsPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
-  const [data, setData] = useState({ bookings: [], teacherRequests: [], section: null });
-  const [loading, setLoading] = useState(true);
-  const [msg, setMsg] = useState('');
+  const { data: loaded, error, loading } = useLiveData(() => apiFetch('/api/cr/bookings'));
+  const data = loaded || { bookings: [], teacherRequests: [], section: null };
+  const [msg, setMsg] = useState(null); // { ok, text }
+  const [target, setTarget] = useState(null);
+  const [cancelling, setCancelling] = useState(false);
 
-  const loadBookings = () => {
-    setLoading(true);
-    apiFetch('/api/cr/bookings')
-      .then(setData)
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    loadBookings();
-  }, []);
-
-  const handleCancel = async (bookingId) => {
-    if (!window.confirm(`Cancel booking #${bookingId}?`)) return;
+  const handleCancel = async () => {
+    setCancelling(true);
     try {
-      await apiFetch(`/api/cr/bookings/${bookingId}`, { method: 'DELETE' });
-      setMsg(`Booking #${bookingId} cancelled.`);
-      loadBookings();
+      await apiFetch(`/api/cr/bookings/${target.bookingId}`, { method: 'DELETE' });
+      setMsg({ ok: true, text: `${target.courseTitle} on ${formatShortDate(target.date)} is cancelled. The class has been notified.` });
     } catch (err) {
-      setMsg(err.message);
+      setMsg({ ok: false, text: err.message });
+    } finally {
+      setCancelling(false);
+      setTarget(null);
     }
   };
 
-  const activeBookings = (data.bookings || []).filter((b) => b.status === 'Confirmed');
+  const activeBookings = data.bookings.filter((b) => bookingStatus(b).label === 'Confirmed');
   const pendingTeacherRequests = (data.teacherRequests || []).filter((r) => r.status === 'Pending');
 
   const handleBookFromTeacherRequest = (req) => {
@@ -51,7 +47,7 @@ export default function CrMyBookingsPage() {
 
       <PageHeading calendar title="My bookings" subtitle={[user?.name, data.section?.name || user?.sectionId, data.section?.studentCount && data.section.studentCount + ' students'].filter(Boolean).join(' / ')} />
 
-      {msg && <div className="mcss-banner-green small fw-semibold">{msg}</div>}
+      {msg && <div role="status" className={`${msg.ok ? 'mcss-banner-green' : 'mcss-banner-red'} small fw-semibold`}>{msg.text}</div>}
 
       <div className="mcss-card booking-cta">
         <div className="d-flex justify-content-between align-items-start mb-3">
@@ -117,25 +113,21 @@ export default function CrMyBookingsPage() {
 
       {loading ? (
         <div className="mcss-card text-secondary">Loading bookings...</div>
+      ) : error && !loaded ? (
+        <div className="mcss-card text-danger">{error.message}</div>
       ) : data.bookings.length === 0 ? (
         <div className="mcss-card text-secondary">No bookings found.</div>
       ) : (
         data.bookings.map((bk) => (
-          <BookingCard key={bk.bookingId} booking={bk}>
+          <BookingCard key={bk.bookingId} booking={bk} className={`mcss-card ${isCancelled(bk) ? 'cancelled-card' : ''}`}>
             <div className="d-flex justify-content-between align-items-center mb-1">
               <span className="mono fw-semibold" style={{ color: 'var(--mcss-navy)', fontSize: '0.86rem' }}>
                 {bk.courseCode} · #{bk.bookingId}
               </span>
-              <span
-                className={`mcss-pill ${
-                  bk.status === 'Confirmed' ? 'mcss-pill-green' : 'mcss-pill-red'
-                }`}
-              >
-                {bk.status}
-              </span>
+              <StatusPill booking={bk} />
             </div>
 
-            <div className="fw-bold mb-2" style={{ fontSize: '1.08rem' }}>
+            <div className={`fw-bold mb-2 ${isCancelled(bk) ? 'cancelled-title' : ''}`} style={{ fontSize: '1.08rem' }}>
               {bk.courseTitle || bk.courseCode}
             </div>
 
@@ -148,15 +140,20 @@ export default function CrMyBookingsPage() {
 
             <div className="d-flex justify-content-between align-items-center pt-2 border-top">
               <span className="text-secondary" style={{ fontSize: '0.82rem' }}>
-                {bk.totalRecipients || data.section?.studentCount || 42}/
-                {bk.totalRecipients || data.section?.studentCount || 42} notified · App & email
+                {isCancelled(bk)
+                  ? bk.reason && `Reason: ${bk.reason}`
+                  : bk.totalRecipients > 0
+                    ? `${bk.notifiedCount} of ${bk.totalRecipients} people notified`
+                    : 'No registered classmates to notify yet'}
+                {activeBookings.includes(bk) && !bk.canCancel &&
+                  ` · The ${data.cancelWindowHours}-hour cancellation window has passed. Ask Admin to cancel.`}
               </span>
-              {bk.status === 'Confirmed' && (
+              {bk.canCancel && (
                 <button
                   type="button"
                   className="mcss-btn-danger-soft py-1 px-3"
                   style={{ fontSize: '0.8rem' }}
-                  onClick={() => handleCancel(bk.bookingId)}
+                  onClick={() => setTarget(bk)}
                 >
                   Cancel
                 </button>
@@ -165,6 +162,21 @@ export default function CrMyBookingsPage() {
           </BookingCard>
         ))
       )}
+
+      <Modal open={Boolean(target)} onClose={() => !cancelling && setTarget(null)} title="Cancel this class?">
+        <p className="text-secondary">
+          {target?.courseTitle}, {formatShortDate(target?.date)} at {formatTime12h(target?.startTime)}. This frees
+          Room {target?.roomId} and notifies the class.
+        </p>
+        <div className="d-flex gap-2">
+          <button type="button" className="mcss-btn-soft flex-fill" disabled={cancelling} onClick={() => setTarget(null)}>
+            Keep class
+          </button>
+          <button type="button" className="mcss-btn-danger flex-fill" disabled={cancelling} onClick={handleCancel}>
+            {cancelling ? 'Cancelling...' : 'Cancel class'}
+          </button>
+        </div>
+      </Modal>
     </div>
   );
 }

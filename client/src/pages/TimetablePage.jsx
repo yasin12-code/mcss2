@@ -1,10 +1,13 @@
 import PageHeading from '../components/PageHeading';
 import BookingCard from '../components/BookingCard';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { apiFetch, formatShortDate, formatTime12h } from '../api';
 import { useAuth } from '../context/AuthContext';
 import TopBar from '../components/TopBar';
 import ExcelTimetableGrid from '../components/ExcelTimetableGrid';
+import { WEEKDAYS, hasEnded, localDate, printPage, toMins, weekdayOf } from '../lib/schedule';
+import useLiveData from '../lib/useLiveData';
+import useNow from '../lib/useNow';
 
 const DAYS = [
   { short: 'Mon', full: 'Monday' },
@@ -14,60 +17,29 @@ const DAYS = [
   { short: 'Fri', full: 'Friday' },
 ];
 
-const JS_WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-
-function toMins(hhmm) {
-  const [h, m] = String(hhmm || '00:00').split(':').map(Number);
-  return h * 60 + m;
-}
-
 export default function TimetablePage() {
   const { user } = useAuth();
   const [viewMode, setViewMode] = useState(user?.preferences?.defaultScheduleView || 'grid');
-  const [selectedDay, setSelectedDay] = useState(() => {
-    const today = JS_WEEKDAYS[new Date().getDay()];
-    return DAYS.some((d) => d.full === today) ? today : 'Monday';
-  });
-  const [nowMins, setNowMins] = useState(() => {
-    const n = new Date();
-    return n.getHours() * 60 + n.getMinutes();
-  });
-  const [blocks, setBlocks] = useState([]);
-  const [sectionMeta, setSectionMeta] = useState(null);
-  const [makeups, setMakeups] = useState([]);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      const n = new Date();
-      setNowMins(n.getHours() * 60 + n.getMinutes());
-    }, 30000);
-    return () => clearInterval(timer);
-  }, []);
-
-  useEffect(() => {
-    Promise.all([apiFetch('/api/student/timetable'), apiFetch('/api/student/makeups')])
-      .then(([tt, mk]) => {
-        setBlocks(tt.blocks || []);
-        setSectionMeta(tt.section || null);
-        setMakeups(mk.makeups || []);
-      })
-      .catch((err) => {
-        setError(err.message || 'Unable to load timetable. Try again later.');
-      })
-      .finally(() => setLoading(false));
-  }, []);
+  const now = useNow();
+  const todayName = WEEKDAYS[now.getDay()];
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+  const [selectedDay, setSelectedDay] = useState(() =>
+    DAYS.some((d) => d.full === todayName) ? todayName : 'Monday'
+  );
+  const { data, error, loading } = useLiveData(() =>
+    Promise.all([apiFetch('/api/student/timetable'), apiFetch('/api/student/makeups?upcoming=true')])
+  );
+  const [timetable, makeupData] = data || [];
+  const blocks = timetable?.blocks || [];
+  const sectionMeta = timetable?.section;
+  const makeups = (makeupData?.makeups || []).filter((m) => !hasEnded(m, now));
 
   const getItemsForDay = (dayFull) => {
     const regular = blocks
       .filter((b) => b.dayOfWeek === dayFull)
       .map((b) => ({ ...b, kind: 'regular' }));
     const mk = makeups
-      .filter((m) => {
-        const [y, mo, d] = m.date.split('-').map(Number);
-        return JS_WEEKDAYS[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()] === dayFull;
-      })
+      .filter((m) => weekdayOf(m.date) === dayFull)
       .map((m) => ({ ...m, kind: 'makeup' }));
     return [...regular, ...mk].sort((a, b) => a.startTime.localeCompare(b.startTime));
   };
@@ -99,26 +71,24 @@ export default function TimetablePage() {
               <i className="bi bi-list-ul me-1" /> Day View
             </button>
           </div>
-          <span className="mcss-pill" style={{ background: 'var(--mcss-surface)', border: '1px solid var(--mcss-border)' }}>
-            <i className="bi bi-lock" /> Read-only
-          </span>
           <button
             type="button"
             className="mcss-btn-soft py-1 px-3"
             style={{ fontSize: '0.82rem' }}
-            onClick={() => window.print()}
+            onClick={() => printPage(`MCSS timetable ${user?.sectionId || ''}`.trim())}
           >
             <i className="bi bi-printer" /> Print / PDF
           </button>
         </div>
       </PageHeading>
+      <p className="print-only">Printed {now.toLocaleDateString('en-GB', { dateStyle: 'long' })}</p>
 
-      {error ? (
-        <div className="mcss-card text-danger">{error}</div>
+      {error && !data ? (
+        <div className="mcss-card text-danger">{error.message}</div>
       ) : loading ? (
         <div className="mcss-card text-secondary">Loading timetable...</div>
       ) : blocks.length === 0 && makeups.length === 0 ? (
-        <div className="mcss-card text-secondary">No timetable available for your section ({user?.sectionId}).</div>
+        <div className="mcss-card text-secondary">No timetable is available for {user?.sectionId} yet.</div>
       ) : viewMode === 'grid' ? (
         <ExcelTimetableGrid blocks={blocks} makeups={makeups} />
       ) : (
@@ -148,14 +118,14 @@ export default function TimetablePage() {
           ) : (
             <div className="mcss-day-list">
               {dayItems.map((item, idx) => {
-                const todayName = JS_WEEKDAYS[new Date().getDay()];
                 const isLive =
                   selectedDay === todayName &&
+                  (!item.date || item.date === localDate(0, now)) &&
                   nowMins >= toMins(item.startTime) &&
                   nowMins < toMins(item.endTime);
                 return (
                 <BookingCard booking={item.kind === 'makeup' ? item : null}
-                  key={idx}
+                  key={item.bookingId || idx}
                   className={`mcss-day-list-item ${item.kind === 'makeup' ? 'makeup' : ''} ${isLive ? 'live-now' : ''}`}
                 >
                   <div className="d-flex align-items-center gap-3">
@@ -195,8 +165,8 @@ export default function TimetablePage() {
                   </div>
                   <div>
                     {item.kind === 'makeup' ? (
-                      <span className="mcss-pill mcss-pill-confirmed">
-                        MAKEUP · {formatShortDate(item.date)}
+                      <span className="mcss-pill mcss-pill-green">
+                        Makeup · {formatShortDate(item.date)}
                       </span>
                     ) : (
                       <span className="mcss-pill" style={{ background: 'var(--mcss-blue-soft)', color: 'var(--mcss-navy)' }}>

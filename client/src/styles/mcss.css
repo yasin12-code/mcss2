@@ -827,8 +827,4 @@ body:has(dialog[open]) { overflow: hidden; }
   .portal-modal .mcss-segmented button { padding-inline: 5px; font-size: 13px; }
   .mcss-chat-launcher { right: 14px; bottom: 14px; }
 }
-@media (pointer: fine) {
-  html, body, #root *, dialog * {
-    cursor: url("./book.svg") 2 3, auto !important;
-  }
-}
+

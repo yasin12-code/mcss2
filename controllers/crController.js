@@ -3,11 +3,7 @@ const { writeAuditLog } = require('../utils/audit');
 
 async function lookupAvailability(req, res) {
   try {
-    const idempotencyKey = req.get('Idempotency-Key') || req.body?.idempotencyKey;
-    const result = await crService.requestMakeup(req.user, {
-      ...req.body,
-      idempotencyKey,
-    });
+    const result = await crService.requestMakeup(req.user, req.body);
     if (!result.ok) {
       return res.status(result.status).json({ error: result.error });
     }
