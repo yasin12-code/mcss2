@@ -3214,11 +3214,11 @@ const CredentialDialog = () => {
                 >
                   <motion.span
                     className={cn(
-                      'absolute top-1/2 left-[3px] block size-5 -translate-y-1/2 rounded-full shadow-[0_1px_3px_rgb(20_21_31/0.2)]',
+                      'absolute top-1/2 block size-5 -translate-y-1/2 rounded-full shadow-[0_1px_3px_rgb(20_21_31/0.2)]',
                       verified ? 'bg-cv-violet' : 'bg-white'
                     )}
                     initial={false}
-                    animate={{ transform: `translateX(${verified ? 19 : 0}px)` }}
+                    animate={{ left: verified ? 22 : 3 }}
                     transition={{ type: 'spring', stiffness: 500, damping: 30 }}
                   />
                 </button>

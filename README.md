@@ -20,25 +20,25 @@ The system checks room availability against the recurring timetable, prevents ov
 ```mermaid
 flowchart LR
     Browser["Browser"]
-    SPA["React SPA<br/>React Router, pages, contexts"]
-    Express["Express app<br/>app.js"]
-    Middleware["Shared middleware<br/>security, parsing, rate limits"]
+    SPA["React SPA: React Router, pages, contexts"]
+    Express["Express app: app.js"]
+    Middleware["Shared middleware: security, parsing, rate limits"]
     Routes["API route groups"]
     Controllers["Controllers"]
     Services["Domain services"]
     Models["Mongoose models"]
-    Mongo[("MongoDB replica set")]
+    Mongo[(MongoDB replica set)]
     SMTP["SMTP email"]
     Gemini["Gemini API"]
     WhatsApp["Twilio or Meta WhatsApp"]
 
     Browser --> SPA
-    SPA -->|"JSON API requests"| Express
+    SPA -->|JSON API requests| Express
     Express --> Middleware --> Routes --> Controllers --> Services --> Models --> Mongo
     Services --> SMTP
     Services --> Gemini
     Services --> WhatsApp
-    Express -->|"Serves client/dist in production"| SPA
+    Express -->|Serves client/dist in production| SPA
 ```
 
 ### Request flow
