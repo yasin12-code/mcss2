@@ -1,0 +1,119 @@
+{
+  "info": {
+    "name": "MCSS - Makeup Class Scheduling System",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "MERN REST API collection for MCSS (Auth, Student, CR, Notifications, Admin)."
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "challengeId", "value": "" },
+    { "key": "token", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/health" }
+    },
+    {
+      "name": "Auth - Login",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"userId\": \"CR-240201046\",\n  \"password\": \"Cr@123456\",\n  \"role\": \"cr\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/login"
+      }
+    },
+    {
+      "name": "Auth - Verify email code",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"challengeId\": \"{{challengeId}}\",\n  \"code\": \"{{emailCode}}\"\n}"
+        },
+        "url": "{{baseUrl}}/api/auth/verify-email",
+        "description": "Use the challengeId returned by Login and the six digits sent to the account email within two minutes. Set emailCode in your local environment."
+      }
+    },
+    {
+      "name": "Auth - Me",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/auth/me"
+      }
+    },
+    {
+      "name": "Student - View Timetable",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/student/timetable"
+      }
+    },
+    {
+      "name": "Student - Check Makeups",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/student/makeups"
+      }
+    },
+    {
+      "name": "CR - Request Availability",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"courseCode\": \"CS-301\",\n  \"date\": \"2026-12-20\",\n  \"startTime\": \"11:30\",\n  \"endTime\": \"13:00\",\n  \"expectedAttendance\": 42\n}"
+        },
+        "url": "{{baseUrl}}/api/cr/requests"
+      }
+    },
+    {
+      "name": "CR - Book Room (Transactional)",
+      "request": {
+        "method": "POST",
+        "header": [
+          { "key": "Authorization", "value": "Bearer {{token}}" },
+          { "key": "Content-Type", "value": "application/json" },
+          { "key": "Idempotency-Key", "value": "postman-book-001" }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"courseCode\": \"CS-301\",\n  \"roomId\": \"C-204\",\n  \"date\": \"2026-12-20\",\n  \"startTime\": \"11:30\",\n  \"endTime\": \"13:00\",\n  \"expectedAttendance\": 42,\n  \"notes\": \"Projector required\"\n}"
+        },
+        "url": "{{baseUrl}}/api/cr/bookings"
+      }
+    },
+    {
+      "name": "Admin - Monitor Bookings",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/admin/bookings"
+      }
+    },
+    {
+      "name": "Admin - Export Report CSV",
+      "request": {
+        "method": "GET",
+        "header": [{ "key": "Authorization", "value": "Bearer {{token}}" }],
+        "url": "{{baseUrl}}/api/admin/reports?format=csv"
+      }
+    }
+  ]
+}
