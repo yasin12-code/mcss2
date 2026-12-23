@@ -1,102 +1,241 @@
 # Makeup Class Scheduling System (MCSS)
 
-Full-stack **MERN** (MongoDB Atlas, Express.js, React 18 + Bootstrap 5, Node.js) web application for scheduling conflict-free makeup classes with multi-document MongoDB transactions, TOTP Admin MFA, role-based access control, in-app & email notifications, CSV/PDF reports, and audit logging.
+MCSS is a full-stack web application for managing university timetables and makeup-class bookings. Students, Class Representatives (CRs), teachers, and administrators use role-specific views backed by an Express API and MongoDB.
 
----
+The system checks room availability against the recurring timetable, prevents overlapping bookings, records audit events, and sends notifications after a booking is confirmed.
 
-## 1. Tech Stack
-- **Database**: MongoDB Atlas (Replica Set, multi-document ACID transactions via Mongoose)
-- **Backend**: Node.js + Express.js REST API
-- **Frontend**: React 18 (Webpack, TypeScript, Tailwind CSS) + React Router + Bootstrap 5 (CDN) + Bootstrap Icons
-- **Security**: `helmet`, `cors`, `express-rate-limit`, `express-mongo-sanitize`, `bcryptjs` (cost 12), JWT (`httpOnly` cookies + `Bearer` header), TOTP MFA (`otplib` + `qrcode`)
-- **Reports & Bulk Import**: `json2csv`, `pdfkit`, `multer`, `csv-parse`, `xlsx`
-- **Testing**: Jest + Supertest + `mongodb-memory-server` (Replica Set)
+## Features
 
----
+- **Students:** View section timetables and makeup classes, receive notifications, and manage account preferences.
+- **Class Representatives:** Check availability, save request drafts, book or cancel makeup classes for their section, and view their bookings.
+- **Teachers:** View teaching schedules and submit makeup-class requests.
+- **Administrators:** Manage users and reference data; edit or bulk-import timetables; review bookings and signups; view audit logs and reports; retry failed notifications.
+- **Authentication:** Email one-time-code verification, JWT-backed sessions, role-based authorization, and optional administrator TOTP MFA.
+- **Notifications and integrations:** In-app and email notifications, optional WhatsApp delivery, and an optional Gemini-powered chatbot.
+- **Conflict prevention:** MongoDB transactions, idempotency records, and a unique room/date/slot reservation index protect booking operations.
+- **Reports and imports:** CSV/PDF reports and timetable bulk import.
 
-## 2. MongoDB Atlas Setup
-1. Create a free M0 cluster on [MongoDB Atlas](https://www.mongodb.com/atlas).
-2. **Database User**: Under *Database Access*, create a user with `readWrite` permissions on the `mcss` database.
-3. **IP Allow-List**: Under *Network Access*, add your local IP (or `0.0.0.0/0` for Render/Vercel cloud deployments).
-4. **Connection String**: Copy the SRV URI (`mongodb+srv://<user>:<pass>@cluster0.xxxxx.mongodb.net/mcss?retryWrites=true&w=majority`) into `.env` as `MONGODB_URI`.
+## Architecture
 
----
+```mermaid
+flowchart LR
+    Browser["Browser"]
+    SPA["React SPA<br/>React Router, pages, contexts"]
+    Express["Express app<br/>app.js"]
+    Middleware["Shared middleware<br/>security, parsing, rate limits"]
+    Routes["API route groups"]
+    Controllers["Controllers"]
+    Services["Domain services"]
+    Models["Mongoose models"]
+    Mongo[("MongoDB replica set")]
+    SMTP["SMTP email"]
+    Gemini["Gemini API"]
+    WhatsApp["Twilio or Meta WhatsApp"]
 
-## 3. Environment Variables (`.env`)
-Copy `.env.example` to `.env` and fill in your values:
+    Browser --> SPA
+    SPA -->|"JSON API requests"| Express
+    Express --> Middleware --> Routes --> Controllers --> Services --> Models --> Mongo
+    Services --> SMTP
+    Services --> Gemini
+    Services --> WhatsApp
+    Express -->|"Serves client/dist in production"| SPA
+```
+
+### Request flow
+
+1. The React client sends requests to the `/api` endpoints. Its API helper includes cookies and, when present, a bearer token.
+2. `app.js` applies shared HTTP security, CORS, request parsing, cookie parsing, MongoDB query sanitization, and API rate limiting before mounting route groups.
+3. Routes apply authentication, role checks, and request validation where needed, then dispatch to controllers.
+4. Controllers translate HTTP input and results; services implement authentication, scheduling, booking, administration, and notification workflows.
+5. Services read and write MongoDB through Mongoose models and call external providers for email, AI, or WhatsApp features.
+6. In production, Express serves the compiled React application from `client/dist` when it exists. API routes are mounted before the frontend fallback.
+
+The backend starts from `server.js`, loads `.env`, connects to MongoDB, and then listens for requests. `api/index.js` adapts the same Express app for serverless deployment.
+
+### Booking consistency
+
+CR booking requests are handled by `services/crService.js`. The service validates the section, date, time range, room capacity, and idempotency key. Within a MongoDB transaction it rechecks recurring timetable conflicts, reserves each 30-minute slot, creates the booking, writes its audit record, and saves the idempotency response. The unique compound index on `(roomId, date, slotId)` is the final guard against simultaneous overlapping bookings. Notifications are sent after the transaction, so a delivery failure does not undo a confirmed booking.
+
+MongoDB must support transactions: use an Atlas replica set or another replica-set/sharded MongoDB deployment.
+
+### Authentication and roles
+
+- `User` is the base Mongoose model. `Student`, `CR`, `Teacher`, and `Admin` are role-specific discriminators in the same `users` collection.
+- Login uses a password check followed by a six-digit email code. The code expires after two minutes and allows up to five attempts.
+- Administrators can additionally enroll in and verify TOTP MFA.
+- Authenticated requests are checked for an active account and valid token version. Authorization middleware restricts protected routes to allowed roles.
+- The API supports an HttpOnly `mcss_token` cookie and bearer authorization headers.
+
+## Technology
+
+- **Backend:** Node.js, Express 4, Mongoose 8
+- **Database:** MongoDB replica set
+- **Frontend:** React 18, React Router 6, Webpack, Tailwind CSS, Bootstrap 5 via CDN
+- **Authentication/security:** JWT, bcryptjs, email codes, otplib, Helmet, CORS, express-rate-limit, express-mongo-sanitize
+- **Integrations:** Nodemailer, Gemini API, Twilio or Meta WhatsApp
+- **Testing:** Jest, Supertest, mongodb-memory-server
+
+## Repository layout
+
+```text
+api/                 Serverless API entry point
+client/              React application, Webpack config, and UI
+  src/components/    Shared and feature components
+  src/context/       Authentication and settings contexts
+  src/pages/         Role-specific pages
+  src/styles/        Application and component styles
+config/              Database connection and shared constants
+controllers/         HTTP request handlers
+middleware/          Authentication, authorization, validation, and errors
+models/              Mongoose schemas and indexes
+routes/              API route definitions
+scripts/             Local tooling and database seed scripts
+services/            Authentication and domain/business logic
+tests/               API, service, and concurrency tests
+utils/               Email, crypto, audit, reporting, and scheduling helpers
+app.js               Express app and middleware/route composition
+server.js            Database connection and HTTP server startup
+render.yaml          Render Blueprint configuration
+vercel.json          Vercel build and routing configuration
+```
+
+### API route groups
+
+| Prefix | Purpose |
+| --- | --- |
+| `/api/auth` | Login, email-code verification, registration, profile, password, and MFA |
+| `/api/student` | Student timetable, makeup list, and dashboard data |
+| `/api/cr` | CR availability requests, drafts, bookings, and cancellations |
+| `/api/admin` | Administration, timetables, bookings, users, reports, and audit |
+| `/api/schedules` | Teacher and administrator schedules and teacher makeup requests |
+| `/api/notifications` | List and mark notifications as read |
+| `/api/mail` | Mail operations and mail logs |
+| `/api/chat` | Chatbot status and requests |
+| `/health` | Health-check response |
+
+## Getting started
+
+### Requirements
+
+- Node.js and npm
+- MongoDB configured as a replica set (MongoDB Atlas is supported)
+- SMTP credentials for email-code sign-in and email notifications
+
+### Configure environment
+
+Copy `.env.example` to `.env` and configure the values for your environment.
+
+PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+macOS/Linux:
+
 ```bash
 cp .env.example .env
 ```
-Key variables:
-- `MONGODB_URI`: MongoDB Atlas connection string
-- `JWT_SECRET`: Random 32+ char secret
-- `MFA_ENCRYPTION_KEY`: Secret key for AES-256-GCM TOTP secret encryption
-- `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM`: Configure Nodemailer for login. Set SMTP_SECURE for your provider. Missing credentials or delivery failure blocks login.
 
----
+Important settings:
 
-## 4. Setup, Seed & Run Locally
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI` | MongoDB connection string; required to start the backend |
+| `JWT_SECRET` | Secret used for session tokens and email-code digests; set a strong, unique value |
+| `MFA_ENCRYPTION_KEY` | Key material used to encrypt administrator MFA secrets |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Outbound email configuration; required for email-code sign-in |
+| `CORS_ORIGIN` | Comma-separated allowed browser origins when the frontend is hosted separately |
+| `PORT`, `NODE_ENV`, `COOKIE_SECURE` | Server and cookie environment settings |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional chatbot configuration |
+| `WHATSAPP_PROVIDER`, `TWILIO_*`, `WHATSAPP_*` | Optional WhatsApp provider credentials and sender configuration |
+| `REQUIRE_ADMIN_MFA` | Administrator MFA policy setting |
+
+Never commit `.env` or real credentials. The repository `.gitignore` excludes local environment files while allowing the placeholder `.env.example` to be tracked.
+
+### Install and run
+
+Install the backend dependencies from the repository root:
+
 ```bash
-# 1. Install backend dependencies
 npm install
+```
 
-# 2. Install & build React frontend
-cd client && npm install && npm run build && cd ..
+Run the backend in development mode (requires a configured database):
 
-# 3. Seed MongoDB Atlas with demo data
-npm run seed
+```bash
+npm run dev
+```
 
-# 4. Start the server
+To run the frontend development server, open a second terminal:
+
+```bash
+cd client
+npm install
+npm run dev
+```
+
+The frontend is served at `http://localhost:5173` and proxies `/api` and `/health` requests to the backend at `http://localhost:3000`.
+
+To build the frontend and serve the complete application from Express:
+
+```bash
+npm run build
 npm start
 ```
-Open **http://localhost:3000** in your browser.
 
-### Demo Credentials (printed by `npm run seed`)
-| Role | ID | Password | Section |
-|------|----|----------|---------|
-| Student | `240201094` | `Student@123` | `SEC-B` |
-| CR (Section B) | `CR-240201046` | `Cr@123456` | `SEC-B` |
-| CR (Section A) | `CR-240201012` | `Cr@123456` | `SEC-A` |
-| Admin | `ADM-001` | `Admin@1234` | — |
+The application listens on port `3000` by default. Set `PORT` to override it.
 
----
+### Seed data
 
-## 5. Running Tests
+**Warning:** `npm run seed` clears the application's existing users, bookings, reservations, timetable, and related data before loading seed data. Run it only against a disposable development database; do not point it at production or any database whose data must be retained.
+
+The seed script loads timetable/reference data and one administrator account. It prints the development administrator credentials when it completes. Change the seeded password and use unique credentials before exposing any seeded environment.
+
+## Build and tests
+
+Build the frontend:
+
+```bash
+npm run build
+```
+
+Run the test suite:
+
 ```bash
 npm test
 ```
-Includes:
-- `tests/whitebox.test.js`: Discriminator inheritance (`User` -> `Student`, `CR`, `Admin`), `login()` overriding, service methods (`viewTimetable`, `checkMakeup`, `requestMakeup`, `bookMakeup`, `monitorRequests`, `updateTimetable`)
-- `tests/blackbox.test.js`: SRS black-box scenarios for Student, CR, and Admin
-- `tests/concurrency.test.js`: Parallel booking race-condition test proving `RoomReservation` unique compound index + transaction allows exactly 1 booking
 
----
+Tests use Jest and Supertest. The suite includes API/service behavior and concurrent booking coverage; the database test setup uses `mongodb-memory-server` with replica-set support.
 
-## 6. Deployment (Render)
-1. Push the repository to GitHub.
-2. Create a new **Blueprint** or **Web Service** on Render using `render.yaml`.
-3. Set `MONGODB_URI` (and `SMTP_*`) in Render Environment Variables.
-4. Render builds both backend and `client/dist`, and serves the full MERN app on `https://<your-app>.onrender.com`.
+## Deployment
 
----
+### Render
 
-## 7. Module-to-File Mapping
-| Module | Backend Files | Frontend Pages |
-|--------|---------------|----------------|
-| **1. Auth & Role Management** | `models/User.js`, `services/authService.js`, `controllers/authController.js`, `routes/authRoutes.js`, `middleware/auth.js`, `middleware/rbac.js` | `LoginPage.jsx`, `MfaPage.jsx` |
-| **2. Student Timetable & Makeup View** | `services/studentService.js`, `controllers/studentController.js`, `routes/studentRoutes.js`, `utils/cache.js` | `StudentDashboardPage.jsx`, `TimetablePage.jsx`, `MakeupsPage.jsx` |
-| **3. Makeup Request & Availability** | `services/crService.js`, `utils/time.js`, `utils/idempotency.js`, `models/RequestDraft.js` | `CrRequestPage.jsx` |
-| **4. Conflict-Free Room Booking** | `services/crService.js`, `models/MakeupBooking.js`, `models/RoomReservation.js` | `CrBookingConfirmPage.jsx`, `CrMyBookingsPage.jsx` |
-| **5. Notification Module** | `services/notificationService.js`, `models/Notification.js`, `models/FailedNotification.js`, `utils/mailer.js` | `TopBar.jsx` (bell + polling), `AdminDashboardPage.jsx` |
-| **6. Timetable Management (Admin)** | `services/adminService.js`, `models/TimetableEntry.js`, `controllers/adminController.js` | `AdminTimetablePage.jsx` |
-| **7. Admin Dashboard, Reports & Audit** | `services/adminService.js`, `utils/reports.js`, `models/AuditLog.js`, `utils/audit.js` | `AdminDashboardPage.jsx`, `AdminBookingsPage.jsx`, `AdminAuditPage.jsx`, `AdminUsersPage.jsx` |
-| **8. Security & Data Integrity** | `app.js`, `middleware/rateLimit.js`, `middleware/validate.js`, `middleware/error.js`, `utils/crypto.js` | `AuthContext.jsx`, `SettingsPage.jsx` |
+The included `render.yaml` configures a Node web service. Create a Render Blueprint from this repository and configure the required `MONGODB_URI`, SMTP settings, and any integration credentials in the service environment. The configured health-check endpoint is `/health`.
 
-## Sign-in and class tickets
+### Vercel
 
-Use an approved account with an accessible mailbox. Replace demo addresses in your own database before use.
-POST /api/auth/login with userId, password and role. Submit the returned challengeId and six-digit code as strings to POST /api/auth/verify-email within 120 seconds of issue. Five guesses are allowed. A new login replaces the previous code. Enrolled admins continue through the authenticator step. Tests use a mocked SMTP transport.
+`vercel.json` configures a frontend build from `client/dist` and routes `/api/*` and `/health` to `api/index.js`. Configure the same required environment variables in the Vercel project and allow the deployed application to connect to the MongoDB replica set.
 
-Shared UI lives in client/src/components/ui. The landing page uses the supplied Provably component with scoped Tailwind styles in client/src/styles/hero.css. The shared portal theme is in client/src/styles/mcss.css. Run npm run build and npx tsc --noEmit from client to validate changes.
+Deployment providers, network rules, and service settings can change; verify the provider's current configuration before deploying.
 
-Confirmed classes use the React Bits Tear Ticket component and stylesheet (https://reactbits.dev/micro/tear-ticket). The library photo is from https://images.unsplash.com/photo-1481627834876-b7833e8f5570. Tearing a stub is saved per user and booking in this browser. It has no effect on attendance or room reservations.
+## Tests and useful commands
+
+| Command | Description |
+| --- | --- |
+| `npm start` | Start the production Express server |
+| `npm run dev` | Start the backend with nodemon |
+| `npm run dev:local` | Run the project's local development helper |
+| `npm run build` | Install frontend dependencies and create `client/dist` |
+| `npm run seed` | Clear and reseed the configured database |
+| `npm test` | Run Jest tests serially |
+| `npm run test:watch` | Run Jest in watch mode |
+
+## UI credits
+
+The confirmed-class ticket interaction is based on the [React Bits Tear Ticket](https://reactbits.dev/micro/tear-ticket) component. The library photo is from [Unsplash](https://images.unsplash.com/photo-1481627834876-b7833e8f5570). Tearing the ticket stub is a browser-side visual interaction and does not change attendance or room reservations.
+
+## License
+
+This project is licensed under the MIT License; see [LICENSE](LICENSE).
